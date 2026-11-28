@@ -414,6 +414,28 @@ describe('inbox', () => {
     expect(api.execute).toHaveBeenCalledWith('t1', [])
   })
 
+  it('follows a Telegram card that was run from the chat', async () => {
+    await armed()
+    const t1 = { ...makeCard('t1'), source: 'telegram' as const, title: 'Telegram · Mina' }
+    state = server({ inbox: t1 })
+    await m.poll()
+    expect(m.stateName).toBe('card')
+    state = server({ inbox: null, job: job('queued', now + 10_000, 't1') })
+    await m.poll()
+    expect(m.stateName).toBe('queued')
+  })
+
+  it('closes a Telegram card that was dismissed from the chat', async () => {
+    await armed()
+    state = server({ inbox: { ...makeCard('t1'), source: 'telegram', title: 'Telegram · Mina' } })
+    await m.poll()
+    state = server({ inbox: null })
+    await m.poll()
+    expect(m.stateName).toBe('armed')
+    await m.poll()
+    expect(m.stateName).toBe('armed')
+  })
+
   it('does not interrupt a card that is being reviewed', async () => {
     await toCard()
     state = server({ inbox: makeCard('t1') })

@@ -67,6 +67,7 @@ interface DeviceState {
   inbox: string[];
   jobs: Record<string, StoredJob>;
   lastJob?: string;
+  offers?: Record<string, number>; // cardId -> Telegram "On your glasses now" message with Run now / Dismiss
 }
 
 const publicJob = ({ cardId, status, commitAt, results }: StoredJob): Job => ({ cardId, status, commitAt, results });
@@ -256,17 +257,37 @@ export class Device extends DurableObject<Env> {
     return this.state.cards[id] ?? null;
   }
 
+  /** Remembers the Telegram message that offers Run now / Dismiss for a forwarded card. */
+  setOffer(id: string, messageId: number): void {
+    const s = this.state;
+    if (!s.cards[id]) return;
+    s.offers = { ...s.offers, [id]: messageId };
+    this.save();
+  }
+
+  /** Removes the Run now / Dismiss buttons once the card was handled anywhere, so they cannot go stale. */
+  private async closeOffer(id: string): Promise<void> {
+    const s = this.state;
+    const messageId = s.offers?.[id];
+    if (!messageId) return;
+    delete s.offers![id];
+    this.save();
+    if (s.telegram) await tg(this.env, 'editMessageReplyMarkup', { chat_id: s.telegram.chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+  }
+
   private forget(id: string): void {
     const s = this.state;
     delete s.cards[id];
     delete s.jobs[id];
     s.inbox = s.inbox.filter((x) => x !== id);
+    if (s.offers) delete s.offers[id];
     if (s.lastJob === id) s.lastJob = undefined;
   }
 
   /** Drops a card from the HUD. A card that was executed keeps its job so Telegram Revert still works. */
-  dismiss(id: string): void {
+  async dismiss(id: string): Promise<void> {
     const s = this.state;
+    await this.closeOffer(id);
     if (s.jobs[id]) {
       s.inbox = s.inbox.filter((x) => x !== id);
       if (s.lastJob === id && s.jobs[id].status !== 'queued') s.lastJob = undefined;
@@ -290,6 +311,7 @@ export class Device extends DurableObject<Env> {
       s.inbox = s.inbox.filter((x) => x !== id);
       this.save();
       await this.arm();
+      await this.closeOffer(id);
       if (s.telegram) {
         job.messageId = (await sendReceipt(this.env, s.telegram.chatId, s.deviceId, card, job)) ?? undefined;
         this.save();
@@ -303,7 +325,7 @@ export class Device extends DurableObject<Env> {
     if (!this.s || chatId !== this.s.telegram?.chatId || !this.s.cards[id]) return null;
     if (action === 'run') return (await this.execute(id)) ? 'queued' : null;
     if (this.s.jobs[id]) return null; // already run: use Undo / Revert on the receipt instead
-    this.dismiss(id);
+    await this.dismiss(id);
     return 'dropped';
   }
 

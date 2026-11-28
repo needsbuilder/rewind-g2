@@ -41,6 +41,7 @@ export function googleAuthUrl(env: Env, base: string, state: string): string {
     access_type: 'offline',
     prompt: 'consent',
     include_granted_scopes: 'true',
+    hl: 'en',
     state,
   })}`;
 }

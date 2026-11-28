@@ -85,7 +85,7 @@ export function formatReceipt(deviceId: string, card: Card, job: ReceiptJob): { 
     settled && !job.results.some((r) => r.ok)
       ? 'Nothing was written.'
       : FOOTER[job.status] + (drafted ? ' Email is saved as a draft, not sent.' : '');
-  const source = card.source === 'telegram' ? 'Forwarded message' : 'Rewind · last 30 seconds';
+  const source = card.source === 'telegram' ? 'From Telegram' : 'Rewind · last 30 seconds';
   const button =
     job.status === 'queued'
       ? { text: 'Undo', callback_data: `undo:${deviceId}:${card.id}` }
@@ -269,12 +269,13 @@ export async function handleUpdate(env: Env, base: string, update: TgUpdate): Pr
     }
     const card = await device.vetCard(extracted, true);
     const ref = `${deviceId}:${card.id}`;
-    await send(
+    const offer = await send(
       env,
       chatId,
       ['<b>On your glasses now</b>', ...card.items.map((i) => `• ${itemLine(i)}${i.warn ? ` (${esc(i.warn)})` : ''}`)].join('\n'),
       { inline_keyboard: [[{ text: 'Run now', callback_data: `run:${ref}` }, { text: 'Dismiss', callback_data: `drop:${ref}` }]] },
     );
+    if (offer) await device.setOffer(card.id, offer.message_id);
   } catch (e) {
     console.error('telegram: inbox failed:', errorText(e));
     await send(env, chatId, 'Sorry, I could not process that message.');

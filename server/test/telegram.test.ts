@@ -85,8 +85,8 @@ describe('formatReceipt', () => {
     expect(lines[3]).toBe('✗ Gmail draft · To Mina: deck &amp; notes (Revert failed: Gmail 500)');
     expect(markup.inline_keyboard).toEqual([[{ text: 'Revert', callback_data: 'revert:dev1:c1' }]]);
   });
-  it('labels a forwarded card as such', () => {
-    expect(formatReceipt('dev1', { ...card, source: 'telegram' }, job({})).text.split('\n')[1]).toBe('Forwarded message');
+  it('labels a Telegram card as such', () => {
+    expect(formatReceipt('dev1', { ...card, source: 'telegram' }, job({})).text.split('\n')[1]).toBe('From Telegram');
   });
   it('keeps callback data within the Telegram 64 byte limit', () => {
     const { markup } = formatReceipt('0123456789abcdef', { ...card, id: '0123456789' }, job({ status: 'committed', results: [{ itemId: 'a', kind: 'calendar', ok: true }] }));

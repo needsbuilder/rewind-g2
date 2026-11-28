@@ -262,6 +262,15 @@ export class Machine {
       const { inbox, job } = server
       if (inbox && !this.handled.has(inbox.id)) this.showCard(inbox, INBOX_TAP_GUARD_MS)
       else if (job?.status === 'queued' && !this.handled.has(job.cardId)) this.queue(null, job)
+    } else if (s.k === 'card' && s.card.source === 'telegram' && !s.busy && s.hold === null && server.inbox?.id !== s.card.id) {
+      // The same card was handled from Telegram (Run now / Dismiss): follow it instead of showing a stale card.
+      const job = server.job?.cardId === s.card.id ? server.job : null
+      if (job?.status === 'queued') this.queue(s.card, job)
+      else if (job) this.settle(job, s.card)
+      else {
+        this.handled.add(s.card.id)
+        this.arm()
+      }
     } else if (s.k === 'queued' && !s.busy && server.job?.cardId === s.job.cardId && server.job.status !== 'queued') {
       // While an undo is in flight its response decides the outcome, not a poll that raced it.
       this.settle(server.job, s.card)
