@@ -1,0 +1,22 @@
+{
+  "name": "rewind-g2-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8787",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "smoke": "bash scripts/smoke.sh"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261128.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.169.0"
+  }
+}

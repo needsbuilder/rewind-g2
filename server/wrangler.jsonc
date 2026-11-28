@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "rewind-g2",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [
+      { "name": "DEVICE", "class_name": "Device" },
+      { "name": "INDEX", "class_name": "Index" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Device", "Index"] }]
+}

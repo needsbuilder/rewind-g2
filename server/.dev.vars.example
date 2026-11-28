@@ -1,0 +1,14 @@
+# Copy to .dev.vars for `wrangler dev`; set the same names with `wrangler secret put` for production.
+ANTHROPIC_API_KEY=
+DEEPGRAM_API_KEY=
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_BOT_USERNAME=
+TELEGRAM_WEBHOOK_SECRET=
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+NOTION_CLIENT_ID=
+NOTION_CLIENT_SECRET=
+# Optional: internal-integration token used when a device has not connected Notion via OAuth.
+NOTION_TOKEN=
+# Public base URL of this Worker, e.g. https://rewind-g2.gyb07190.workers.dev
+PUBLIC_URL=
