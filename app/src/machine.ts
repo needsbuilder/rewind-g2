@@ -6,7 +6,7 @@
 
 import type { Card, Job, RewindApi, ServerState } from './api'
 import { ApiError } from './api'
-import type { DoneRow, View } from './hud'
+import { KIND_TAG, type DoneRow, type View } from './hud'
 import { BYTES_PER_SEC, meterStep, type Ring } from './ring'
 
 type State =
@@ -29,6 +29,16 @@ type State =
   | { k: 'done'; card: Card | null; job: Job; until: number }
   | { k: 'message'; text: string; sub: string; until: number; retry?: true }
 
+/** Why an item cannot be written with the current connections, or null when it can. */
+function unavailable(kind: Card['items'][number]['kind'], server: ServerState | null): string | null {
+  if (!server) return null
+  if (kind === 'notion') return server.notion ? null : 'connect Notion'
+  if (!server.google) return 'connect Google'
+  if (kind === 'calendar' && server.google.calendar === false) return 'allow Calendar'
+  if (kind === 'gmail' && server.google.gmail === false) return 'allow Gmail'
+  return null
+}
+
 export interface Deps {
   api: RewindApi
   ring: Ring
@@ -44,6 +54,8 @@ const COMMIT_MS = 10_000
 const COMMIT_GRACE_MS = 20_000
 const DONE_MS = 4000
 const MESSAGE_MS = 3000
+const HEARD_MS = 6000 // long enough to read what was heard
+const HEARD_CHARS = 40
 const MIC_STALE_MS = 1500
 const METER_MS = 500
 const METER_BARS = 6
@@ -179,6 +191,7 @@ export class Machine {
           meeting: server?.meeting ?? null,
           telegram: !!server?.telegram,
           google: !!server?.google,
+          calendar: server?.google?.calendar !== false,
           notion: !!server?.notion,
           offline: this.offline,
           now,
@@ -191,13 +204,14 @@ export class Machine {
         return {
           kind: 'queued',
           title: s.card?.title ?? 'REWIND',
+          card: s.card,
           secondsLeft: Math.max(0, Math.ceil((s.deadline - now) / 1000)),
           busy: s.busy,
         }
       case 'done':
         return { kind: 'done', title: s.card?.title ?? 'REWIND', rows: doneRows(s.job, s.card), failed: s.job.status === 'failed' }
       case 'message':
-        return { kind: 'message', text: s.text, sub: s.sub }
+        return { kind: 'message', text: s.text, sub: s.sub, retry: !!s.retry }
     }
   }
 
@@ -211,14 +225,19 @@ export class Machine {
     this.s = this.server && !this.server.paired ? { k: 'pair' } : { k: 'armed' }
   }
 
-  private say(text: string, sub = '', retry = false): void {
-    this.s = { k: 'message', text, sub, until: this.d.now() + MESSAGE_MS, ...(retry ? { retry } : {}) }
+  private say(text: string, sub = '', retry = false, ms = MESSAGE_MS): void {
+    this.s = { k: 'message', text, sub, until: this.d.now() + ms, ...(retry ? { retry } : {}) }
   }
 
   private showCard(card: Card, tapGuardMs = 0): void {
     // The cursor starts on RUN, so one more tap executes.
     const tapFrom = this.d.now() + tapGuardMs
-    this.s = { k: 'card', card, cursor: card.items.length, hold: null, holdAt: 0, tapFrom, busy: null, note: null }
+    // Pre-flight: an item whose account is not connected starts unticked, so RUN never promises
+    // more than it can write. The user sees why and where to fix it.
+    const off = card.items.filter(i => unavailable(i.kind, this.server))
+    for (const item of off) item.included = false
+    const note = off.length ? `${KIND_TAG[off[0].kind]} off · ${unavailable(off[0].kind, this.server)} in Telegram` : null
+    this.s = { k: 'card', card, cursor: card.items.length, hold: null, holdAt: 0, tapFrom, busy: null, note }
   }
 
   private queue(card: Card | null, job: Job): void {
@@ -262,8 +281,13 @@ export class Machine {
       const res = await api.rewind(pcm)
       this.lastTranscript = res.transcript ?? ''
       if (this.s !== st) return
-      if (res.card?.items.length) this.showCard(res.card)
-      else this.say(res.message ?? 'No action heard')
+      if (res.card?.items.length) return this.showCard(res.card)
+      // Nothing to do: say what was heard so the user can tell a missed word from a non-action,
+      // and keep the moment so talking on and tapping again still covers it.
+      ring.restore(pcm)
+      const heard = this.lastTranscript.trim()
+      if (heard) this.say(res.message ?? 'No action heard', `Heard: “${tail(heard, HEARD_CHARS)}”`, false, HEARD_MS)
+      else this.say(res.message ?? 'No speech heard', 'Speak up and tap again')
     } catch (err) {
       ring.restore(pcm) // keep the moment so a second tap can retry
       this.d.log?.(`rewind failed: ${describe(err)}`)
@@ -291,7 +315,8 @@ export class Machine {
   private async execute(s: Extract<State, { k: 'card' }>): Promise<void> {
     const exclude = s.card.items.filter(i => !i.included).map(i => i.id)
     if (exclude.length === s.card.items.length) {
-      s.note = 'Nothing selected'
+      const blocked = s.card.items.map(i => unavailable(i.kind, this.server)).find(Boolean)
+      s.note = blocked ? `Nothing to run · ${blocked} in Telegram` : 'Nothing selected'
       return
     }
     s.busy = 'Sending…'
@@ -332,7 +357,8 @@ function doneRows(job: Job, card: Card | null): DoneRow[] {
     kind: r.kind,
     line: card?.items.find(i => i.id === r.itemId)?.line ?? 'created',
     ok: r.ok,
-    note: r.skipped ? `skipped: ${r.skipped}` : r.ok ? undefined : `failed: ${r.error ?? 'unknown error'}`,
+    // The raw API error goes to the log and the Telegram receipt, not onto the display.
+    note: r.skipped ? `skipped: ${r.skipped}` : r.ok ? undefined : 'failed · see Telegram',
   }))
 }
 
@@ -341,8 +367,19 @@ function botOf(deepLink?: string): string {
   return deepLink?.match(/t\.me\/([^?/]+)/)?.[1] ?? 'the Rewind bot'
 }
 
+/** The end of a text, cut at a word boundary: the last thing said is what the user wants to check. */
+function tail(text: string, max: number): string {
+  if (text.length <= max) return text
+  const cut = text.slice(-max)
+  return `…${cut.slice(cut.indexOf(' ') + 1)}`
+}
+
 function humanError(err: unknown): string {
-  if (err instanceof ApiError) return err.status >= 500 ? 'Server error' : err.message.slice(0, 40)
+  if (err instanceof ApiError) {
+    if (err.status >= 500) return 'Server error'
+    if (err.status === 401) return 'Pairing lost · reopen Rewind'
+    return err.message.length > 30 ? 'Could not process' : err.message
+  }
   if (err instanceof DOMException && err.name === 'TimeoutError') return 'Server timed out'
   return 'No connection'
 }

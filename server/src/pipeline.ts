@@ -3,7 +3,8 @@
 // is returned to the caller for display but is not persisted; only the resulting card is kept.
 import Anthropic from '@anthropic-ai/sdk';
 import { errorText, randomHex, type Env } from './env';
-import type { Card, Item, Meeting } from './types';
+import { nameFromEmail } from './google';
+import type { Card, Item, ItemKind, Meeting } from './types';
 
 export const MAX_ITEMS = 3;
 export const LINE_MAX = 42;
@@ -88,8 +89,24 @@ export function clamp(text: string, max: number): string {
   return chars.length <= max ? chars.join('') : chars.slice(0, max - 1).join('').trimEnd() + '…';
 }
 
+const DATE = /^\d{4}-\d\d-\d\d/;
 const EMAIL = /[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+/gi;
 export const emailsIn = (text: string) => (text.match(EMAIL) ?? []).map((e) => e.toLowerCase());
+
+// The HUD and the receipt print the kind themselves, so a line that repeats it ("TASK  Task: …") wastes the display.
+const KIND_PREFIX: Record<ItemKind, RegExp> = {
+  calendar: /^(event|meeting|calendar)\s*[:–-]\s*/i,
+  gmail: /^(e-?mail|mail|draft)\b\s*[:–-]?\s*/i,
+  notion: /^(task|to-?do)\s*[:–-]\s*/i,
+};
+
+/** Model line without the redundant kind prefix; a gmail line always reads "To <who>: <what>". */
+export function tidyLine(kind: ItemKind, line: string): string {
+  const text = line.replace(KIND_PREFIX[kind], '').trim();
+  if (kind !== 'gmail' || !text) return text;
+  if (/^to\b/i.test(text)) return `To${text.slice(2)}`;
+  return /^[^:]{1,24}:/.test(text) ? `To ${text}` : text;
+}
 
 /** What the model returns per item: one flat shape, '' / [] for fields that do not apply. */
 export interface RawItem {
@@ -127,6 +144,8 @@ export function normalizeItems(raw: unknown, ctx: NormalizeContext): Item[] {
   ];
 
   const items: Item[] = [];
+  /** Dated promises behind the drafts: each becomes a reminder task when the card has room. */
+  const reminders: { after: string; title: string; due: string }[] = [];
   for (const entry of Array.isArray(raw) ? raw : []) {
     if (items.length >= MAX_ITEMS) break;
     if (!entry || typeof entry !== 'object') continue;
@@ -134,7 +153,7 @@ export function normalizeItems(raw: unknown, ctx: NormalizeContext): Item[] {
     const rawId = str(r.id);
     const id = keep.has(rawId) && !used.has(rawId) ? rawId : newId();
     const base = { id, included: true, detail: clamp(str(r.detail), DETAIL_MAX) };
-    const line = (fallback: string) => clamp(str(r.line) || fallback, LINE_MAX);
+    const line = (kind: ItemKind, fallback: string) => clamp(tidyLine(kind, str(r.line)) || fallback, LINE_MAX);
     const title = str(r.title);
 
     if (r.kind === 'calendar') {
@@ -146,24 +165,49 @@ export function normalizeItems(raw: unknown, ctx: NormalizeContext): Item[] {
         endIso && Date.parse(endIso) > startMs
           ? endIso
           : formatWithOffset(startMs + DEFAULT_EVENT_MIN * 60000, offsetOf(start));
-      items.push({ ...base, kind: 'calendar', line: line(title), payload: { title, start, end, attendees: emails(r.emails) } });
+      items.push({ ...base, kind: 'calendar', line: line('calendar', title), payload: { title, start, end, attendees: emails(r.emails) } });
     } else if (r.kind === 'gmail') {
       const subject = str(r.subject) || title;
       const body = str(r.body);
       if (!subject || !body) continue;
-      items.push({ ...base, kind: 'gmail', line: line(`Email: ${subject}`), payload: { to: emails(r.emails), subject, body } });
+      const to = emails(r.emails);
+      const names = to.map((e) => nameFromEmail(e).split(' ')[0]).join(', ');
+      items.push({
+        ...base,
+        kind: 'gmail',
+        line: line('gmail', names ? `To ${names}: ${subject}` : subject),
+        // Deterministic, so the glasses show the real recipient address and the opening of the draft before the second tap.
+        detail: clamp(`→ ${to.join(', ') || 'no recipient yet'} · ${body}`, DETAIL_MAX),
+        payload: { to, subject, body },
+      });
+      const due = DATE.exec(str(r.due))?.[0];
+      if (title && due) reminders.push({ after: id, title, due });
     } else if (r.kind === 'notion') {
       if (!title) continue;
-      const due = /^\d{4}-\d\d-\d\d/.exec(str(r.due))?.[0];
+      const due = DATE.exec(str(r.due))?.[0];
       const notes = str(r.notes);
       items.push({
         ...base,
         kind: 'notion',
-        line: line(`Task: ${title}`),
+        line: line('notion', title),
         payload: { title, ...(due ? { due } : {}), ...(notes ? { notes } : {}) },
       });
     } else continue;
     used.add(id);
+  }
+  // A promise is a draft plus a dated task. The task is added here, not by the model, so it can never
+  // push a distinct action off a full card. Not on edits: there the task already is an item of its own.
+  if (keep.size === 0) {
+    for (const r of reminders) {
+      if (items.length >= MAX_ITEMS) break;
+      if (items.some((i) => i.kind === 'notion' && i.payload.due === r.due)) continue; // the model already wrote it
+      const day = WEEKDAYS[new Date(`${r.due}T00:00:00Z`).getUTCDay()]?.slice(0, 3);
+      const text = / by \w+$/i.test(r.title) || !day ? r.title : `${r.title} by ${day}`;
+      const at = items.findIndex((i) => i.id === r.after) + 1;
+      const task: Item = { id: newId(), included: true, kind: 'notion', line: clamp(text, LINE_MAX), detail: '', payload: { title: r.title, due: r.due } };
+      // After the last draft, so the order stays calendar, gmail, notion.
+      items.splice(Math.max(at, items.map((i) => i.kind).lastIndexOf('gmail') + 1), 0, task);
+    }
   }
   return items;
 }
@@ -194,6 +238,7 @@ export async function transcribe(env: Env, pcm: ArrayBuffer, keyterms: string[] 
   const attempt = async (language: string) => {
     const q = new URLSearchParams({
       model: 'nova-3', language, encoding: 'linear16', sample_rate: '16000', channels: '1', smart_format: 'true',
+      mip_opt_out: 'true', // keep the clip out of Deepgram's model-improvement programme
     });
     for (const term of keyterms.slice(0, 20)) q.append('keyterm', term);
     // URLSearchParams encodes spaces as "+"; Deepgram keyterms want %20.
@@ -201,7 +246,7 @@ export async function transcribe(env: Env, pcm: ArrayBuffer, keyterms: string[] 
       method: 'POST',
       headers: { Authorization: `Token ${env.DEEPGRAM_API_KEY}`, 'Content-Type': 'application/octet-stream' },
       body: pcm,
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) throw new Error(`Speech-to-text failed (${res.status})`);
     const data = (await res.json()) as { results?: { channels?: { alternatives?: { transcript?: string }[] }[] } };
@@ -228,24 +273,27 @@ const SYSTEM = `You turn something a person just heard or read into concrete act
 Input tags:
 <now> current local time with UTC offset, weekday and IANA time zone.
 <meeting> the calendar meeting the user is in or just left, with attendees as "Name <email>", or "none".
-<source> "rewind" = speech-to-text of the last 30 seconds of live conversation (expect recognition errors and misspelled names); "telegram" = a message the user forwarded to the bot.
+<source> "rewind" = speech-to-text of the last 30 seconds of live conversation (expect recognition errors and misspelled names); "telegram" = a message the user forwarded to the bot; when its text has a "Sent:" line, resolve relative dates against that time instead of <now>.
 <text> the transcript or message.
 <card>, <correction>, <target> only when the user is correcting a card you produced earlier.
 
 Action kinds:
 - calendar: schedule a meeting, call or event. Fill title, start, end, emails (attendees).
-- gmail: draft an email. It is saved as a draft and never sent. Fill emails (recipients), subject, body.
+- gmail: draft an email. It is saved as a draft and never sent. Fill emails (recipients), subject, body (and title, due for a promise with a deadline, see below).
 - notion: a task for the user. Fill title, due (YYYY-MM-DD or ""), notes ("" if none).
 Fields that do not apply to a kind are "" (or [] for emails).
 
 Rules:
-- Return at most 3 items and prefer fewer. Only include what was actually agreed, requested or promised. If nothing is actionable return an empty items array.
+- Return at most 3 items. Only include what was actually agreed, requested or promised. If nothing is actionable return an empty items array.
+- Promises: when the user promises to send, share, confirm or follow up on something with a named person, return a gmail draft to that person that puts the promise in writing (what they will get and by when). emails holds the person's address when it is known and stays [] otherwise. Something the user has to do that involves no other person ("we still need to book the venue") is a notion task of its own and must not be lost. A request the user makes of someone else is not an action for the user.
+- Promise deadline: when the promise has a deadline ("by Wednesday", "tomorrow"), also fill two more fields on that gmail item: title with the task in the imperative ("Send updated deck to Mina") and due with the deadline date. The app turns them into a reminder task itself, so never return a separate notion task for a promise that has a draft.
+- Order: calendar items first, then gmail, then notion.
 - Dates: resolve relative expressions against <now>. A bare weekday means its next occurrence after today. start and end are ISO 8601 with the same UTC offset as <now>, e.g. 2026-12-03T15:00:00+09:00. If no duration was mentioned the event lasts 30 minutes. If a day was given without a time, use 10:00.
 - Emails: never invent or guess an address. emails may only contain addresses of <meeting> attendees or addresses that literally appear in <text> or <correction>. Match spoken names to attendees even when the transcript misspells them. If a person has no known address, leave emails without them and keep their name in the title or body.
-- line: at most 42 characters, one glanceable line. calendar: "Thu 3:00 PM Pricing review w/ Mina". gmail: "Email Mina: pricing deck". notion: "Task: Send deck by Wed".
-- detail: at most 90 characters, a second line with facts that were actually said (who, how long, the gist of the email, task context). Only state what is known; never say that something is unknown or missing.
+- line: at most 42 characters, one glanceable line. The display already prints CAL, MAIL or TASK in front of it, so never start line with the kind (no "Task:", "Email", "Draft", "Event:", "Meeting:"). calendar: "Thu 3:00 PM Pricing review w/ Mina". gmail: "To Mina: updated deck by Wed". notion: "Send updated deck by Wed".
+- detail: at most 60 characters, a second line with facts that were actually said (who, how long, task context). Only state what is known; never say that something is unknown or missing. For gmail detail is "".
 - title: short, no trailing punctuation. Use attendee names as spelled in <meeting>.
-- gmail body: plain text written in the first person as the user, 2 to 4 short sentences, ready to send, no placeholders, no signature name. Drafts carry no files, so never write that something is attached.
+- gmail body: plain text written in the first person as the user, starting with a greeting by first name ("Hi Mina,"), then 1 or 2 short natural sentences, ready to send, no placeholders. End on the last sentence: no sign-off such as "Thanks" or "Best" and no name. Drafts carry no files, so never write that something is attached or enclosed.
 - Never mention the transcript, recognition errors, uncertainty or missing information (such as an unknown address) in any field. Silently use the most plausible reading. notes is "" unless the conversation gave extra facts worth keeping.
 - Write in the language of <text>; use English when unsure.
 - id: "" for new items.
@@ -278,9 +326,10 @@ const SCHEMA = {
 
 async function callModel(env: Env, user: string): Promise<unknown> {
   if (!env.ANTHROPIC_API_KEY) throw new Error('The language model is not configured');
-  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 1, timeout: 20000 });
+  // No SDK retries: the fallback model below is the retry, and the glasses give up after 20 s.
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 0, timeout: 8000 });
   const base = {
-    max_tokens: 2000,
+    max_tokens: 1000,
     system: [{ type: 'text' as const, text: SYSTEM, cache_control: { type: 'ephemeral' as const } }],
     messages: [{ role: 'user' as const, content: user }],
   };

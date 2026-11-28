@@ -1,7 +1,7 @@
 // Telegram bot: pairing, inbox (messages -> cards), and receipts with Undo / Revert buttons.
 import { deviceStub, errorText, indexStub, type Env } from './env';
 import { extractCard, localIso } from './pipeline';
-import type { Card, Job } from './types';
+import type { Card, Item, ItemKind, Job } from './types';
 
 type Markup = { inline_keyboard: { text: string; url?: string; callback_data?: string }[][] };
 
@@ -39,8 +39,21 @@ const send = (env: Env, chatId: string, text: string, markup?: Markup) =>
 export const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const attr = (s: string) => esc(s).replace(/"/g, '&quot;');
 
+/** Card lines carry no kind (the HUD prints CAL / MAIL / TASK), so the chat names it. */
+const LABEL: Record<ItemKind, string> = { calendar: 'Calendar', gmail: 'Gmail draft', notion: 'Notion task' };
+export const itemLine = (item: Item) => `${LABEL[item.kind]} · ${esc(item.line)}`;
+
+const PREVIEW_MAX = 300;
+/** The AI-written draft, quoted under its line so it can be read before it is written. */
+function draftPreview(item: Item): string {
+  if (item.kind !== 'gmail') return '';
+  const { to, subject, body } = item.payload;
+  const text = body.length > PREVIEW_MAX ? `${body.slice(0, PREVIEW_MAX).trimEnd()}…` : body;
+  return `\n<blockquote expandable>${esc(`To: ${to.join(', ') || 'no recipient yet'}\n${subject}\n\n${text}`)}</blockquote>`;
+}
+
 const FOOTER: Record<Job['status'], string> = {
-  queued: 'Writing in 10 seconds.',
+  queued: 'Writing in 10 seconds. Tap Undo to cancel.',
   committed: 'Done.',
   undone: 'Undone. Nothing was written.',
   reverted: 'Reverted. Everything created was deleted.',
@@ -56,26 +69,31 @@ export function formatReceipt(deviceId: string, card: Card, job: ReceiptJob): { 
   const lines = card.items
     .filter((i) => i.included)
     .map((item) => {
-      const line = esc(item.line);
+      const line = itemLine(item);
       const r = job.results.find((x) => x.itemId === item.id);
-      if (job.status === 'queued') return `• ${line}`;
+      if (job.status === 'queued') return `• ${line}${draftPreview(item)}`;
       if (job.status === 'undone') return `– <s>${line}</s>`;
       if (!r) return `– ${line}`;
       if (r.skipped) return `– ${line} (${esc(r.skipped)})`;
       if (r.error) return `✗ ${line} (${esc(r.error)})`;
       if (job.status === 'reverted' || !exists(r)) return `– <s>${line}</s>`; // deleted by a (partly failed) revert
-      return r.url ? `✓ <a href="${attr(r.url)}">${line}</a>` : `✓ ${line}`;
+      return (r.url ? `✓ <a href="${attr(r.url)}">${line}</a>` : `✓ ${line}`) + draftPreview(item);
     });
+  const settled = job.status === 'committed' || job.status === 'failed';
   const drafted = job.status === 'committed' && job.results.some((r) => r.ok && r.kind === 'gmail');
-  const footer = FOOTER[job.status] + (drafted ? ' Email is saved as a draft, not sent.' : '');
+  const footer =
+    settled && !job.results.some((r) => r.ok)
+      ? 'Nothing was written.'
+      : FOOTER[job.status] + (drafted ? ' Email is saved as a draft, not sent.' : '');
+  const source = card.source === 'telegram' ? 'Forwarded message' : 'Rewind · last 30 seconds';
   const button =
     job.status === 'queued'
       ? { text: 'Undo', callback_data: `undo:${deviceId}:${card.id}` }
-      : (job.status === 'committed' || job.status === 'failed') && job.results.some(exists)
+      : settled && job.results.some(exists)
         ? { text: 'Revert', callback_data: `revert:${deviceId}:${card.id}` }
         : null;
   return {
-    text: [`<b>${esc(card.title)}</b>`, ...lines, footer].join('\n'),
+    text: [`<b>${esc(card.title)}</b>`, source, ...lines, footer].join('\n'),
     markup: { inline_keyboard: button ? [[button]] : [] },
   };
 }
@@ -110,11 +128,17 @@ interface TgMessage {
   from?: TgUser;
   text?: string;
   caption?: string;
-  forward_origin?: { sender_user?: TgUser; sender_user_name?: string; chat?: { title?: string }; sender_chat?: { title?: string } };
+  forward_origin?: {
+    date?: number; // when the original message was sent (unix seconds)
+    sender_user?: TgUser;
+    sender_user_name?: string;
+    chat?: { title?: string };
+    sender_chat?: { title?: string };
+  };
 }
 export interface TgUpdate {
   message?: TgMessage;
-  callback_query?: { id: string; data?: string; message?: { chat: { id: number } } };
+  callback_query?: { id: string; data?: string; message?: { message_id: number; chat: { id: number } } };
 }
 
 const fullName = (u?: TgUser) => [u?.first_name, u?.last_name].filter(Boolean).join(' ');
@@ -126,6 +150,12 @@ const JOB_ANSWER: Record<Job['status'], string> = {
   reverted: 'Reverted',
   failed: 'Could not complete',
 };
+const HELP = [
+  'Forward me any message and it becomes a card on your glasses. Tap your glasses to turn the last 30 seconds into actions.',
+  '/undo  undo or revert the last action',
+  '/status  connections',
+  '/help  this message',
+].join('\n');
 
 export async function handleUpdate(env: Env, base: string, update: TgUpdate): Promise<void> {
   const index = indexStub(env);
@@ -134,10 +164,16 @@ export async function handleUpdate(env: Env, base: string, update: TgUpdate): Pr
   if (cb) {
     const [action, deviceId, cardId] = (cb.data ?? '').split(':');
     let answer = 'This action is no longer available';
-    if ((action === 'undo' || action === 'revert') && deviceId && cardId && cb.message) {
+    const chat = cb.message && String(cb.message.chat.id);
+    if ((action === 'undo' || action === 'revert') && deviceId && cardId && chat) {
       // The device verifies the chat and edits the receipt itself.
-      const job = await deviceStub(env, deviceId).undo(cardId, String(cb.message.chat.id));
+      const job = await deviceStub(env, deviceId).undo(cardId, chat);
       if (job) answer = JOB_ANSWER[job.status];
+    } else if ((action === 'run' || action === 'drop') && deviceId && cardId && chat) {
+      // A forwarded card can be run without the glasses; the receipt with Undo follows as usual.
+      const done = await deviceStub(env, deviceId).fromChat(action, cardId, chat);
+      if (done) answer = done === 'queued' ? 'Running. Undo is on the receipt.' : 'Dismissed';
+      await tg(env, 'editMessageReplyMarkup', { chat_id: chat, message_id: cb.message!.message_id, reply_markup: { inline_keyboard: [] } });
     }
     await tg(env, 'answerCallbackQuery', { callback_query_id: cb.id, text: answer });
     return;
@@ -189,12 +225,24 @@ export async function handleUpdate(env: Env, base: string, update: TgUpdate): Pr
   if (/^\/status(?:@\w+)?$/.test(text)) {
     const s = await device.status();
     const row = (label: string, value: string | undefined) => `${value ? '✓' : '–'} ${label}: ${esc(value ?? 'not connected')}`;
+    const g = s.google;
+    const only = g && (g.calendar && g.gmail ? '' : g.calendar ? ' (Calendar only, Gmail not allowed)' : ' (Gmail only, Calendar not allowed)');
     await send(
       env,
       chatId,
-      [row('Telegram', s.telegram?.name), row('Google', s.google?.email), row('Notion', s.notion?.workspace)].join('\n'),
+      [row('Telegram', s.telegram?.name), row('Google', g ? g.email + only : undefined), row('Notion', s.notion?.workspace)].join('\n'),
       connectMarkup(`${base}/connect?t=${s.connectToken}`),
     );
+    return;
+  }
+  if (/^\/undo(?:@\w+)?$/.test(text)) {
+    const job = await device.undoLast(chatId); // the receipt itself is edited by the device
+    await send(env, chatId, job ? `${JOB_ANSWER[job.status]}.` : 'Nothing to undo yet. Tap your glasses to rewind.');
+    return;
+  }
+  // Any other command is answered with help, never sent to the model as if it were a message.
+  if (text.startsWith('/')) {
+    await send(env, chatId, HELP);
     return;
   }
   if (!text) {
@@ -207,19 +255,26 @@ export async function handleUpdate(env: Env, base: string, update: TgUpdate): Pr
     fullName(origin?.sender_user) || origin?.sender_user_name || origin?.chat?.title || origin?.sender_chat?.title || fullName(msg.from) || 'you';
   try {
     const { meeting, tz } = await device.context();
-    const card = await extractCard(env, {
+    const sent = origin?.date ? `Sent: ${localIso(origin.date * 1000, tz)}\n` : '';
+    const extracted = await extractCard(env, {
       source: 'telegram',
-      text: `From: ${sender}\n${text}`,
+      text: `From: ${sender}\n${sent}${text}`,
       title: `Telegram · ${sender}`,
       meeting,
       now: { iso: localIso(Date.now(), tz), tz },
     });
-    if (!card) {
+    if (!extracted) {
       await send(env, chatId, 'Nothing actionable in that message.');
       return;
     }
-    await device.saveCard(card, true);
-    await send(env, chatId, ['Sent to your glasses', ...card.items.map((i) => `• ${esc(i.line)}`)].join('\n'));
+    const card = await device.vetCard(extracted, true);
+    const ref = `${deviceId}:${card.id}`;
+    await send(
+      env,
+      chatId,
+      ['<b>On your glasses now</b>', ...card.items.map((i) => `• ${itemLine(i)}${i.warn ? ` (${esc(i.warn)})` : ''}`)].join('\n'),
+      { inline_keyboard: [[{ text: 'Run now', callback_data: `run:${ref}` }, { text: 'Dismiss', callback_data: `drop:${ref}` }]] },
+    );
   } catch (e) {
     console.error('telegram: inbox failed:', errorText(e));
     await send(env, chatId, 'Sorry, I could not process that message.');

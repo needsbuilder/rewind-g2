@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clamp, emailsIn, formatWithOffset, localIso, normalizeItems, resolveNow, toRaw, weekdayOf, withOffset, type RawItem } from '../src/pipeline';
+import { clamp, emailsIn, formatWithOffset, localIso, normalizeItems, resolveNow, tidyLine, toRaw, weekdayOf, withOffset, type RawItem } from '../src/pipeline';
 
 const NOW = '2026-11-29T03:10:00+09:00';
 const raw = (over: Partial<RawItem>): RawItem => ({
@@ -55,6 +55,16 @@ describe('normalizeItems', () => {
     const items = normalizeItems(Array.from({ length: 5 }, (_, i) => raw({ title: `Task ${i}` })), ctx());
     expect(items.map((i) => i.payload)).toEqual([{ title: 'Task 0' }, { title: 'Task 1' }, { title: 'Task 2' }]);
   });
+  it('adds the reminder task for a dated promise only when the card has room', () => {
+    const promise = raw({ kind: 'gmail', subject: 'Updated deck', body: 'Hi Mina, the deck comes Wednesday.', title: 'Send updated deck to Mina', due: '2026-12-02' });
+    const event = raw({ kind: 'calendar', title: 'Pricing review', start: '2026-12-03T15:00:00+09:00' });
+    const venue = raw({ title: 'Book the launch venue' });
+    expect(normalizeItems([event, promise, venue], ctx()).map((i) => i.line)).toEqual(['Pricing review', 'Updated deck', 'Book the launch venue']);
+    const withRoom = normalizeItems([promise, venue], ctx());
+    expect(withRoom.map((i) => i.kind)).toEqual(['gmail', 'notion', 'notion']);
+    expect(withRoom[1]).toMatchObject({ line: 'Send updated deck to Mina by Wed', payload: { title: 'Send updated deck to Mina', due: '2026-12-02' } });
+    expect(normalizeItems([promise], ctx([], ['a1']))).toHaveLength(1); // an edit never grows the card
+  });
   it('builds a calendar item with a default 30 minute length and only known attendees', () => {
     const [item] = normalizeItems(
       [raw({ kind: 'calendar', title: 'Pricing review', line: 'Thu 3:00 PM Pricing review w/ Mina', start: '2026-12-03T15:00:00', emails: ['Mina@acme.co', 'invented@acme.co'] })],
@@ -87,10 +97,46 @@ describe('normalizeItems', () => {
     expect(normalizeItems(undefined, ctx())).toEqual([]);
   });
   it('clamps HUD text and falls back to a generated line', () => {
-    const [item] = normalizeItems([raw({ kind: 'gmail', subject: 'A very long subject about the pricing deck we discussed', body: 'Hi', detail: 'x'.repeat(200) })], ctx());
+    const [item] = normalizeItems([raw({ kind: 'gmail', subject: 'A very long subject about the pricing deck we discussed', body: 'Hi '.repeat(80), detail: 'x'.repeat(200) })], ctx());
     expect(Array.from(item!.line).length).toBeLessThanOrEqual(42);
-    expect(item!.line.startsWith('Email: A very long')).toBe(true);
+    expect(item!.line.startsWith('A very long subject')).toBe(true);
     expect(Array.from(item!.detail)).toHaveLength(90);
+  });
+  it('drops the kind from the line, because the display already prints CAL / MAIL / TASK', () => {
+    expect(tidyLine('notion', 'Task: Send updated deck by Wed')).toBe('Send updated deck by Wed');
+    expect(tidyLine('notion', 'To-do - Book venue')).toBe('Book venue');
+    expect(tidyLine('notion', 'Task force kickoff prep')).toBe('Task force kickoff prep');
+    expect(tidyLine('gmail', 'Email Mina: pricing deck')).toBe('To Mina: pricing deck');
+    expect(tidyLine('gmail', 'Draft to Mina: updated deck')).toBe('To Mina: updated deck');
+    expect(tidyLine('gmail', 'To Mina: updated deck by Wed')).toBe('To Mina: updated deck by Wed');
+    expect(tidyLine('gmail', "Today's notes")).toBe("Today's notes");
+    expect(tidyLine('calendar', 'Meeting: Pricing review')).toBe('Pricing review');
+    expect(tidyLine('calendar', 'Thu 3:00 PM Meeting w/ Mina')).toBe('Thu 3:00 PM Meeting w/ Mina');
+  });
+  it('turns one spoken promise into a draft to the attendee plus the dated task', () => {
+    const [mail, task] = normalizeItems(
+      [
+        raw({ kind: 'gmail', line: 'Email Mina: updated deck by Wed', detail: 'model text', emails: ['mina.park@acme.co'], subject: 'Updated deck by Wednesday', body: 'Hi Mina,\nI will send you the updated deck by Wednesday.' }),
+        raw({ kind: 'notion', line: 'Task: Send updated deck by Wed', title: 'Send Mina the updated deck', due: '2026-12-02' }),
+      ],
+      ctx(['mina.park@acme.co']),
+    );
+    expect(mail).toMatchObject({
+      kind: 'gmail',
+      line: 'To Mina: updated deck by Wed',
+      detail: '→ mina.park@acme.co · Hi Mina, I will send you the updated deck by Wednesday.',
+      payload: { to: ['mina.park@acme.co'] },
+    });
+    expect(task).toMatchObject({ kind: 'notion', line: 'Send updated deck by Wed', payload: { due: '2026-12-02' } });
+  });
+  it('names the recipient in a generated gmail line and says when there is none', () => {
+    const [known, unknown] = normalizeItems(
+      [raw({ kind: 'gmail', emails: ['mina.park@acme.co', 'x@else.co'], subject: 'Deck', body: 'Hi' }), raw({ kind: 'gmail', subject: 'Deck', body: 'Hi' })],
+      ctx(['mina.park@acme.co']),
+    );
+    expect(known!.line).toBe('To Mina: Deck');
+    expect(unknown!.line).toBe('Deck');
+    expect(unknown!.detail).toBe('→ no recipient yet · Hi');
   });
   it('keeps known ids on edit and assigns new ones otherwise', () => {
     const items = normalizeItems([raw({ id: 'a1', title: 'Keep' }), raw({ id: 'a1', title: 'Duplicate id' }), raw({ id: 'zz', title: 'Unknown id' })], ctx([], ['a1']));

@@ -8,6 +8,8 @@ export interface Item {
   line: string
   detail: string
   included: boolean
+  /** Set by the server when the real account disagrees, e.g. "Overlaps: Design sync". */
+  warn?: string
   payload: Record<string, unknown>
 }
 
@@ -48,7 +50,8 @@ export interface ServerState {
   deepLink: string
   connectUrl: string
   telegram: { name: string; username: string } | null
-  google: { email: string } | null
+  /** `calendar` / `gmail` are false when the user left that box unticked on Google's consent screen. */
+  google: { email: string; calendar?: boolean; gmail?: boolean } | null
   notion: { workspace: string } | null
   meeting: Meeting | null
   inbox: Card | null
@@ -114,7 +117,7 @@ export class Api implements RewindApi {
   }
 
   rewind(pcm: Uint8Array): Promise<RewindResult> {
-    return this.call('/api/rewind', { method: 'POST', headers: OCTET, body: pcm as BodyInit }, 45000)
+    return this.call('/api/rewind', { method: 'POST', headers: OCTET, body: pcm as BodyInit }, 20000)
   }
 
   edit(cardId: string, pcm: Uint8Array, itemId?: string): Promise<{ card: Card; heard: string }> {

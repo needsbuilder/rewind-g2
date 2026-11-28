@@ -1,20 +1,19 @@
 # Rewind - G2 app
 
-The glasses side of Rewind. The G2 microphone feeds a 30-second ring buffer that lives only in
-WebView memory. Nothing is uploaded until you tap. One tap sends the last 30 seconds to the
-Rewind server, which returns an action card (Calendar event, Gmail draft, Notion task). A second
-tap runs it, with a 10-second undo window and a receipt in Telegram.
+The glasses side of Rewind. What the product does, the gesture table, the privacy model and the
+server setup are in the [root README](../README.md). This file covers working on the app.
 
 ## Run
 
 ```bash
 npm install
-cp .env.example .env.local        # set VITE_SERVER_URL (defaults to production when unset)
-npm run dev                       # http://localhost:5173
+npm run dev                       # http://localhost:5173, uses the hosted server by default
 npm run simulate                  # Even Hub simulator with automation on port 9898
 ```
 
-Without the real server, use the mock (canned data, no dependencies):
+To use another server, copy `.env.example` to `.env.local` and set `VITE_SERVER_URL`.
+
+Without a real server, use the mock (canned data, no dependencies):
 
 ```bash
 npm run mock                      # http://localhost:8787, or PORT=8788 npm run mock
@@ -32,17 +31,6 @@ npm test                          # ring buffer, HUD layout fit, state machine
 npm run pack                      # builds and writes rewind.ehpk
 ```
 
-## Gestures
-
-| State | Tap | Double-tap | Swipe | Hold |
-|---|---|---|---|---|
-| Pair / Armed | rewind the last 30 s (armed) | exit (system confirm) | | |
-| Card | toggle item, or run when on RUN | dismiss card | move cursor | speak a correction, release to apply |
-| Committing | | undo | | |
-| Done | back to armed | revert what was created | | |
-
-The cursor starts on RUN, so the whole flow is two taps.
-
 ## Layout
 
 | File | Role |
@@ -54,10 +42,7 @@ The cursor starts on RUN, so the whole flow is two taps.
 | `src/main.ts` | Even Hub bridge wiring, HUD writer, polling, mic keep-alive |
 | `src/companion.ts` | phone-side UI: pairing, connections, HUD mirror, gesture buttons |
 | `mock/server.mjs` | mock of the server contract |
-| `docs/screens/` | simulator screenshots of every state |
+| `docs/screens/` | simulator screenshots |
 
-## Privacy
-
-Audio exists only in the ring buffer (`src/ring.ts`). It is uploaded in exactly one place,
-`Machine.rewind()`, when the user taps, and the buffer is cleared at that moment. Push-to-talk
-corrections upload only the audio captured while the hold lasted.
+Audio is uploaded in exactly one place, `Machine.rewind()`, plus the hold-to-correct clip in
+`Machine.edit()`. Keep it that way.

@@ -4,15 +4,17 @@
 // Privacy model: no audio or transcript is ever written here, only the cards derived from them.
 import { DurableObject } from 'cloudflare:workers';
 import { errorText, sha256, type Env } from './env';
-import { createDraft, currentMeeting, deleteDraft, deleteEvent, googleFresh, insertEvent, type GoogleAuth } from './google';
+import { busyAt, createDraft, currentMeeting, deleteDraft, deleteEvent, googleFresh, insertEvent, type GoogleAuth } from './google';
 import { archivePage, createTask, ensureDatabase, type NotionAuth } from './notion';
-import { editReceipt, sendReceipt } from './telegram';
+import { clamp, DETAIL_MAX } from './pipeline';
+import { editReceipt, sendReceipt, tg } from './telegram';
 import type { Card, Item, Job, JobResult, Meeting, StateResponse } from './types';
 
 export const COMMIT_DELAY_MS = 10_000;
 const MEETING_TTL_MS = 60_000;
 const MEETING_RETRY_MS = 15_000; // back-off after a failed lookup
 const MEETING_TIMEOUT_MS = 4000; // keeps /api/state inside the app's 8 s budget
+const CONFLICT_TIMEOUT_MS = 1500; // the conflict check may never hold the card back noticeably
 /** The object is already gone (deleted by the user, or a sent draft): nothing left to revert. */
 const isGone = (e: unknown) => /^\w+ (404|410):/.test(errorText(e));
 const JOB_VISIBLE_MS = 10 * 60_000;
@@ -110,15 +112,27 @@ export class Device extends DurableObject<Env> {
     this.save();
     return { connectToken: this.state.connectToken };
   }
-  setGoogle(auth: GoogleAuth): void {
+  async setGoogle(auth: GoogleAuth): Promise<void> {
     this.state.google = auth;
     this.state.meeting = undefined;
     this.save();
+    const missing = [auth.calendar === false && 'Calendar', auth.gmail === false && 'Gmail'].filter(Boolean);
+    await this.notify(
+      missing.length
+        ? `Google connected: ${auth.email}, but ${missing.join(' and ')} was not allowed. Open /status, tap Connect and tick every box.`
+        : `Google connected: ${auth.email}. Calendar ✓ Gmail ✓`,
+    );
   }
-  setNotion(auth: NotionAuth): void {
+  async setNotion(auth: NotionAuth): Promise<void> {
     this.state.notion = auth;
     this.state.notionDb = undefined;
     this.save();
+    await this.notify(`Notion connected: ${auth.workspace}. Tasks go to the "Rewind Tasks" database.`);
+  }
+  /** Confirms a connection step in the paired chat, so setup can be followed from Telegram alone. */
+  private async notify(text: string): Promise<void> {
+    const chat = this.state.telegram?.chatId;
+    if (chat) await tg(this.env, 'sendMessage', { chat_id: chat, text });
   }
 
   /** Connection summary for the connect page and the bot's /status. */
@@ -128,7 +142,7 @@ export class Device extends DurableObject<Env> {
       pairCode: s.pairCode,
       connectToken: s.connectToken,
       telegram: s.telegram ? { name: s.telegram.name, username: s.telegram.username } : null,
-      google: s.google ? { email: s.google.email } : null,
+      google: s.google ? { email: s.google.email, calendar: s.google.calendar !== false, gmail: s.google.gmail !== false } : null,
       notion: s.notion ? { workspace: s.notion.workspace } : this.env.NOTION_TOKEN ? { workspace: 'Shared workspace' } : null,
     };
   }
@@ -182,7 +196,7 @@ export class Device extends DurableObject<Env> {
   /** Current / most recent meeting, cached for a minute so polling does not hammer the Calendar API. */
   private async meeting(): Promise<Meeting | null> {
     const s = this.state;
-    if (!s.google) return null;
+    if (!s.google || s.google.calendar === false) return null;
     if (s.meeting && Date.now() - s.meeting.at < MEETING_TTL_MS) return s.meeting.value;
     const lookup = this.googleToken().then((token) => (token ? currentMeeting(token) : null));
     lookup.catch(() => undefined); // a late failure after the timeout is already handled below
@@ -202,6 +216,29 @@ export class Device extends DurableObject<Env> {
   }
 
   // ---------- cards ----------
+
+  /**
+   * Checks every proposed event against the user's real calendar and saves the card. A slot that is
+   * already taken is flagged on the item, so the glasses can show it before the second tap.
+   */
+  async vetCard(card: Card, toInbox = false): Promise<Card> {
+    const events = card.items.filter((i) => i.kind === 'calendar');
+    if (events.length && this.state.google && this.state.google.calendar !== false) {
+      const check = (async () => {
+        const token = await this.googleToken();
+        if (!token) return;
+        await Promise.all(
+          events.map(async (item) => {
+            const title = await busyAt(token, item.payload.start, item.payload.end);
+            if (title) item.warn = clamp(`Overlaps: ${title}`, DETAIL_MAX);
+          }),
+        );
+      })().catch((e) => console.error('google: conflict check failed:', errorText(e)));
+      await Promise.race([check, new Promise((resolve) => setTimeout(resolve, CONFLICT_TIMEOUT_MS))]);
+    }
+    this.saveCard(card, toInbox);
+    return card;
+  }
 
   saveCard(card: Card, toInbox = false): void {
     const s = this.state;
@@ -259,6 +296,21 @@ export class Device extends DurableObject<Env> {
       }
       return publicJob(job);
     });
+  }
+
+  /** Telegram "Run now" / "Dismiss" on a forwarded card. Only the paired chat may act on it. */
+  async fromChat(action: 'run' | 'drop', id: string, chatId: string): Promise<'queued' | 'dropped' | null> {
+    if (!this.s || chatId !== this.s.telegram?.chatId || !this.s.cards[id]) return null;
+    if (action === 'run') return (await this.execute(id)) ? 'queued' : null;
+    if (this.s.jobs[id]) return null; // already run: use Undo / Revert on the receipt instead
+    this.dismiss(id);
+    return 'dropped';
+  }
+
+  /** Bot command /undo: undoes or reverts the most recent job. */
+  undoLast(chatId: string): Promise<Job | null> {
+    const id = this.s?.lastJob;
+    return id ? this.undo(id, chatId) : Promise.resolve(null);
   }
 
   /** Cancels a queued job, or reverts a committed one. `chatId` is set when the request comes from Telegram. */
@@ -348,6 +400,9 @@ export class Device extends DurableObject<Env> {
         return create();
       });
     }
+    const google = this.state.google;
+    if (item.kind === 'calendar' && google?.calendar === false) return 'Allow Calendar in Google';
+    if (item.kind === 'gmail' && google?.gmail === false) return 'Allow Gmail in Google';
     const token = await this.googleToken();
     if (!token) return 'Connect Google';
     // A deterministic event id makes a repeated commit (alarm retry) hit the same event instead of adding one.

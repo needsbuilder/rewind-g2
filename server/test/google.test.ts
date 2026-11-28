@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildMime, pickMeeting, type CalendarEvent } from '../src/google';
+import { buildMime, firstOverlap, grantedScopes, nameFromEmail, pickMeeting, type CalendarEvent } from '../src/google';
 
 const NOW = Date.parse('2026-11-29T10:00:00+09:00');
 const at = (minutes: number) => new Date(NOW + minutes * 60000).toISOString();
@@ -38,7 +38,48 @@ describe('pickMeeting', () => {
       })],
       NOW,
     );
-    expect(m?.attendees).toEqual([{ name: 'Mina Park', email: 'mina@acme.co' }, { name: 'jun.lee', email: 'jun.lee@acme.co' }]);
+    expect(m?.attendees).toEqual([{ name: 'Mina Park', email: 'mina@acme.co' }, { name: 'Jun Lee', email: 'jun.lee@acme.co' }]);
+  });
+});
+
+describe('nameFromEmail', () => {
+  it('turns a local part into a capitalised name', () => {
+    expect(nameFromEmail('mina@acme.co')).toBe('Mina');
+    expect(nameFromEmail('daniel.kim-park_2@acme.co')).toBe('Daniel Kim Park');
+    expect(nameFromEmail('42@acme.co')).toBe('42@acme.co');
+  });
+});
+
+describe('grantedScopes', () => {
+  const CAL = 'https://www.googleapis.com/auth/calendar.events';
+  const MAIL = 'https://www.googleapis.com/auth/gmail.compose';
+  it('reads what the user ticked on the granular consent screen', () => {
+    expect(grantedScopes(`openid email ${CAL} ${MAIL}`)).toEqual({ calendar: true, gmail: true });
+    expect(grantedScopes(`openid ${MAIL} https://www.googleapis.com/auth/userinfo.email`)).toEqual({ calendar: false, gmail: true });
+    expect(grantedScopes(`${CAL} openid`)).toEqual({ calendar: true, gmail: false });
+    expect(grantedScopes('openid email')).toEqual({ calendar: false, gmail: false });
+  });
+  it('treats a response without a scope field as fully granted', () => {
+    expect(grantedScopes(undefined)).toEqual({ calendar: true, gmail: true });
+  });
+});
+
+describe('firstOverlap', () => {
+  const slot = [NOW, NOW + 30 * 60000] as const;
+  it('names the event that already occupies the slot', () => {
+    expect(firstOverlap([ev('Before', -60, 0), ev('Design sync', 15, 45), ev('After', 30, 60)], ...slot)).toBe('Design sync');
+    expect(firstOverlap([ev('', -10, 10)], ...slot)).toBe('another event');
+  });
+  it('ignores touching, cancelled, free, declined and all-day events', () => {
+    const events = [
+      ev('Before', -60, 0),
+      ev('After', 30, 60),
+      ev('Cancelled', 0, 30, { status: 'cancelled' }),
+      ev('Focus time', 0, 30, { transparency: 'transparent' }),
+      ev('Declined', 0, 30, { attendees: [{ email: 'me@acme.co', self: true, responseStatus: 'declined' }] }),
+      { summary: 'Holiday', start: {}, end: {} },
+    ];
+    expect(firstOverlap(events, ...slot)).toBeNull();
   });
 });
 

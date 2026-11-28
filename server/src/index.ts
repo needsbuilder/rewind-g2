@@ -4,7 +4,7 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { cors } from 'hono/cors';
 import { connectPage, messagePage } from './connect';
 import { deviceStub, errorText, indexStub, randomHex, sha256, type Env } from './env';
-import { googleAuthUrl, googleConfigured, googleExchange } from './google';
+import { ConsentError, googleAuthUrl, googleConfigured, googleExchange } from './google';
 import { notionAuthUrl, notionConfigured, notionExchange } from './notion';
 import { editCard, extractCard, keytermsFor, resolveNow, transcribe } from './pipeline';
 import { handleUpdate, type TgUpdate } from './telegram';
@@ -94,8 +94,11 @@ app.get('/api/state', async (c) => {
 app.post('/api/rewind', async (c) => {
   const t0 = Date.now();
   const pcm = await readPcm(c);
-  const reply = (r: Omit<RewindResponse, 'timings'>, sttMs: number, llmMs: number) =>
-    c.json<RewindResponse>({ ...r, timings: { sttMs, llmMs, totalMs: Date.now() - t0 } });
+  const reply = (r: Omit<RewindResponse, 'timings'>, sttMs: number, llmMs: number) => {
+    const timings = { sttMs, llmMs, totalMs: Date.now() - t0 };
+    console.log('rewind:', JSON.stringify({ ...timings, items: r.card?.items.length ?? 0 })); // numbers only, never the transcript
+    return c.json<RewindResponse>({ ...r, timings });
+  };
   if (pcm.byteLength < MIN_PCM_BYTES) return reply({ card: null, transcript: '', message: 'No audio captured' }, 0, 0);
 
   const { meeting, tz } = await c.var.device.context(c.req.header('X-Rewind-Tz'));
@@ -114,8 +117,7 @@ app.post('/api/rewind', async (c) => {
   });
   const llmMs = Date.now() - t2;
   if (!card) return reply({ card: null, transcript, message: 'No action heard' }, sttMs, llmMs);
-  await c.var.device.saveCard(card);
-  return reply({ card, transcript }, sttMs, llmMs);
+  return reply({ card: await c.var.device.vetCard(card), transcript }, sttMs, llmMs);
 });
 
 app.post('/api/card/:id/edit', async (c) => {
@@ -137,8 +139,7 @@ app.post('/api/card/:id/edit', async (c) => {
   });
   // The app keeps its old card once it has timed out, so a late edit must not change what RUN commits.
   if (Date.now() - t0 > EDIT_BUDGET_MS) return c.json({ error: 'Edit took too long' }, 504);
-  await c.var.device.saveCard(edited);
-  return c.json<EditResponse>({ card: edited, heard });
+  return c.json<EditResponse>({ card: await c.var.device.vetCard(edited), heard });
 });
 
 app.post('/api/card/:id/execute', async (c) => {
@@ -224,7 +225,7 @@ for (const [name, provider] of Object.entries(providers)) {
       return back();
     } catch (e) {
       console.error(`oauth: ${name} failed:`, errorText(e));
-      return back(`Could not connect ${name}. Please try again.`);
+      return back(e instanceof ConsentError ? e.message : `Could not connect ${name}. Please try again.`);
     }
   });
 }

@@ -11,6 +11,22 @@ export interface GoogleAuth {
   refreshToken: string;
   accessToken: string;
   expiresAt: number;
+  /** What the user ticked on Google's consent screen. Missing on auths stored before this existed = granted. */
+  calendar?: boolean;
+  gmail?: boolean;
+}
+
+/** Thrown when the user finished the consent screen but left every permission unticked. */
+export class ConsentError extends Error {}
+
+/** Google's consent screen is granular: reads which of our two permissions were actually granted. */
+export function grantedScopes(scope: string | undefined): { calendar: boolean; gmail: boolean } {
+  if (scope === undefined) return { calendar: true, gmail: true };
+  const granted = scope.split(/\s+/);
+  return {
+    calendar: granted.some((s) => s.endsWith('/auth/calendar.events') || s.endsWith('/auth/calendar')),
+    gmail: granted.some((s) => s.endsWith('/auth/gmail.compose') || s.endsWith('/auth/gmail.modify') || s === 'https://mail.google.com/'),
+  };
 }
 
 export const googleConfigured = (env: Env) => Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
@@ -24,6 +40,7 @@ export function googleAuthUrl(env: Env, base: string, state: string): string {
     scope: SCOPES,
     access_type: 'offline',
     prompt: 'consent',
+    include_granted_scopes: 'true',
     state,
   })}`;
 }
@@ -33,6 +50,7 @@ interface TokenResponse {
   expires_in: number;
   refresh_token?: string;
   id_token?: string;
+  scope?: string;
 }
 
 const tokenRequest = (env: Env, params: Record<string, string>) =>
@@ -51,6 +69,10 @@ const b64url = (bytes: Uint8Array) => {
 export async function googleExchange(env: Env, base: string, code: string): Promise<GoogleAuth> {
   const t = await tokenRequest(env, { grant_type: 'authorization_code', code, redirect_uri: redirectUri(base) });
   if (!t.refresh_token) throw new Error('Google did not return a refresh token');
+  const scopes = grantedScopes(t.scope);
+  if (!scopes.calendar && !scopes.gmail) {
+    throw new ConsentError('Google connected without Calendar or Gmail. Tap Connect again and tick both boxes.');
+  }
   // The id_token comes straight from Google over TLS, so its payload is trusted without signature checks.
   const payload = t.id_token?.split('.')[1] ?? '';
   const claims = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')) || '{}') as { email?: string };
@@ -59,6 +81,7 @@ export async function googleExchange(env: Env, base: string, code: string): Prom
     refreshToken: t.refresh_token,
     accessToken: t.access_token,
     expiresAt: Date.now() + t.expires_in * 1000,
+    ...scopes,
   };
 }
 
@@ -78,11 +101,21 @@ const authed = (token: string, init: RequestInit = {}): RequestInit => ({
 
 export interface CalendarEvent {
   status?: string;
+  transparency?: string;
   summary?: string;
   start?: { dateTime?: string };
   end?: { dateTime?: string };
-  attendees?: { email?: string; displayName?: string; self?: boolean; resource?: boolean }[];
+  attendees?: { email?: string; displayName?: string; self?: boolean; resource?: boolean; responseStatus?: string }[];
 }
+
+/** "mina.park@acme.co" -> "Mina Park": a readable name for attendees the calendar lists without one. */
+export const nameFromEmail = (email: string) =>
+  email
+    .split('@')[0]!
+    .split(/[._+\-\d]+/)
+    .filter(Boolean)
+    .map((w) => w[0]!.toUpperCase() + w.slice(1))
+    .join(' ') || email;
 
 const RECENT_MS = 2 * 60 * 60 * 1000;
 const SOON_MS = 30 * 60 * 1000;
@@ -106,7 +139,7 @@ export function pickMeeting(events: CalendarEvent[], now: number): Meeting | nul
     end: e.end!.dateTime!,
     attendees: (e.attendees ?? [])
       .filter((a) => a.email && !a.self && !a.resource)
-      .map((a) => ({ name: a.displayName?.trim() || a.email!.split('@')[0]!, email: a.email!.toLowerCase() })),
+      .map((a) => ({ name: a.displayName?.trim() || nameFromEmail(a.email!), email: a.email!.toLowerCase() })),
   };
 }
 
@@ -120,6 +153,29 @@ export async function currentMeeting(token: string, now = Date.now()): Promise<M
   });
   const data = await api<{ items?: CalendarEvent[] }>('Calendar', `${CALENDAR}?${q}`, authed(token));
   return pickMeeting(data.items ?? [], now);
+}
+
+/** Title of the first timed, busy event that overlaps [startMs, endMs), or null when the slot is free. */
+export function firstOverlap(events: CalendarEvent[], startMs: number, endMs: number): string | null {
+  const hit = events.find((e) => {
+    if (e.status === 'cancelled' || e.transparency === 'transparent' || !e.start?.dateTime || !e.end?.dateTime) return false;
+    if (e.attendees?.some((a) => a.self && a.responseStatus === 'declined')) return false;
+    return Date.parse(e.start.dateTime) < endMs && Date.parse(e.end.dateTime) > startMs;
+  });
+  return hit ? hit.summary?.trim() || 'another event' : null;
+}
+
+/** What is already on the user's calendar in that slot, if anything. */
+export async function busyAt(token: string, start: string, end: string): Promise<string | null> {
+  const q = new URLSearchParams({
+    timeMin: new Date(start).toISOString(),
+    timeMax: new Date(end).toISOString(),
+    singleEvents: 'true',
+    orderBy: 'startTime',
+    maxResults: '10',
+  });
+  const data = await api<{ items?: CalendarEvent[] }>('Calendar', `${CALENDAR}?${q}`, authed(token));
+  return firstOverlap(data.items ?? [], Date.parse(start), Date.parse(end));
 }
 
 /** Creates the event under a caller-chosen id (base32hex, 5+ chars); if that id already exists, returns the existing event. */

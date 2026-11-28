@@ -24,6 +24,8 @@ interface ItemBase {
   line: string; // <= 42 chars, HUD one-liner
   detail: string; // <= 90 chars
   included: boolean;
+  /** Set by the server when the user's real account disagrees, e.g. "Overlaps: Design sync". */
+  warn?: string;
 }
 export type Item =
   | (ItemBase & { kind: 'calendar'; payload: CalendarPayload })
@@ -45,7 +47,7 @@ export interface JobResult {
   ok: boolean;
   url?: string;
   error?: string;
-  skipped?: string; // "Connect Google" | "Connect Notion"
+  skipped?: string; // "Connect Google" | "Connect Notion" | "Allow Calendar in Google" | "Allow Gmail in Google"
 }
 export interface Job {
   cardId: string;
@@ -78,7 +80,7 @@ export interface StateResponse {
   deepLink: string;
   connectUrl: string;
   telegram: { name: string; username: string } | null;
-  google: { email: string } | null;
+  google: { email: string; calendar: boolean; gmail: boolean } | null;
   notion: { workspace: string } | null;
   meeting: Meeting | null;
   inbox: Card | null;

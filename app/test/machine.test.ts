@@ -20,7 +20,8 @@ const job = (status: Job['status'], commitAt = 0, cardId = 'c1'): Job => ({
 
 const server = (over: Partial<ServerState> = {}): ServerState => ({
   paired: true, pairCode: '482913', deepLink: 'https://t.me/rewind_g2_bot?start=482913', connectUrl: 'https://x/connect?t=1',
-  telegram: { name: 'Yong', username: 'yong' }, google: null, notion: null, meeting: null, inbox: null, job: null, ...over,
+  telegram: { name: 'Yong', username: 'yong' }, google: { email: 'yong@example.com', calendar: true, gmail: true },
+  notion: { workspace: 'Acme' }, meeting: null, inbox: null, job: null, ...over,
 })
 
 let now: number
@@ -110,10 +111,31 @@ describe('rewind', () => {
     await armed()
     m.tap()
     await flush()
-    expect(m.view()).toMatchObject({ kind: 'message', text: 'No action heard' })
+    expect(m.view()).toMatchObject({ kind: 'message', text: 'No action heard', sub: 'Heard: “hm”', retry: false })
+    now += 3000
+    m.tick()
+    expect(m.stateName).toBe('message') // what was heard stays readable for 6 s
     now += 3000
     m.tick()
     expect(m.stateName).toBe('armed')
+  })
+
+  it('shows the end of what was heard and keeps the moment when there was no action', async () => {
+    api.rewind.mockResolvedValueOnce({ card: null, transcript: 'so the weather was terrible this morning but anyway lunch was really good', message: 'No action heard' })
+    await armed(5)
+    m.tap()
+    await flush()
+    expect(m.view()).toMatchObject({ sub: 'Heard: “…but anyway lunch was really good”' })
+    expect(ring.seconds).toBe(5) // talking on and tapping again still covers this moment
+  })
+
+  it('says so when nothing was heard at all', async () => {
+    api.rewind.mockResolvedValueOnce({ card: null, transcript: '', message: 'No speech heard' })
+    await armed(5)
+    m.tap()
+    await flush()
+    expect(m.view()).toMatchObject({ kind: 'message', text: 'No speech heard', sub: 'Speak up and tap again' })
+    expect(ring.seconds).toBe(5)
   })
 
   it('a network failure shows one line, keeps the audio and recovers', async () => {
@@ -181,6 +203,27 @@ describe('card', () => {
     m.tap()
     expect(api.execute).not.toHaveBeenCalled()
     expect(m.view()).toMatchObject({ kind: 'card', note: 'Nothing selected' })
+  })
+
+  it('starts with items for a missing account unticked, so RUN counts only what can be written', async () => {
+    state = server({ notion: null, google: { email: 'yong@example.com', calendar: true, gmail: false } })
+    const card = makeCard()
+    card.items.push({ id: 'c1-3', kind: 'notion', line: 'Book venue', detail: '', included: true, payload: {} })
+    api.rewind.mockResolvedValueOnce({ card, transcript: 'x' })
+    await toCard()
+    expect(card.items.map(i => i.included)).toEqual([true, false, false])
+    expect(m.view()).toMatchObject({ kind: 'card', note: 'MAIL off · allow Gmail in Telegram' })
+    m.tap()
+    await flush()
+    expect(api.execute).toHaveBeenCalledWith('c1', ['c1-2', 'c1-3'])
+  })
+
+  it('explains an empty card when no account is connected', async () => {
+    state = server({ google: null, notion: null })
+    await toCard()
+    m.tap()
+    expect(api.execute).not.toHaveBeenCalled()
+    expect(m.view()).toMatchObject({ kind: 'card', note: 'Nothing to run · connect Google in Telegram' })
   })
 
   it('keeps the card when execute fails so a tap can retry', async () => {

@@ -52,15 +52,17 @@ export type View =
       meeting: Meeting | null
       telegram: boolean
       google: boolean
+      /** False when Google is connected but the Calendar permission was not granted. */
+      calendar: boolean
       notion: boolean
       offline: boolean
       now: number
     }
   | { kind: 'thinking'; seconds: number; elapsedMs: number }
   | { kind: 'card'; card: Card; cursor: number; listening: boolean; busy: string | null; note: string | null }
-  | { kind: 'queued'; title: string; secondsLeft: number; busy: boolean }
+  | { kind: 'queued'; title: string; card: Card | null; secondsLeft: number; busy: boolean }
   | { kind: 'done'; title: string; rows: DoneRow[]; failed: boolean }
-  | { kind: 'message'; text: string; sub: string }
+  | { kind: 'message'; text: string; sub: string; retry: boolean }
 
 export interface Hud {
   header: string
@@ -101,12 +103,16 @@ function row(prefix: string, text: string, box: Box): string {
   return truncate(text, innerWidth(box), prefix)
 }
 
-function meetingLines(meeting: Meeting | null, google: boolean, now: number): string[] {
-  if (!meeting) return [google ? 'No meeting on your calendar' : 'Connect Google for meeting context']
+const capital = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
+
+function meetingLines(meeting: Meeting | null, google: boolean, calendar: boolean, now: number): string[] {
+  if (!meeting) {
+    return [!google ? 'Connect Google for meeting context' : calendar ? 'No meeting on your calendar' : 'Allow Calendar in Google for context']
+  }
   const start = Date.parse(meeting.start)
   const end = Date.parse(meeting.end)
   const when = now < start ? 'Next' : now > end ? 'Last' : 'Now'
-  const names = meeting.attendees.map(a => (a.name || a.email).trim().split(/[\s@]/)[0]).filter(Boolean)
+  const names = meeting.attendees.map(a => capital((a.name || a.email).trim().split(/[\s@.]/)[0])).filter(Boolean)
   const shown = names.slice(0, 4).join(', ') + (names.length > 4 ? ` +${names.length - 4}` : '')
   return [`${when}: ${meeting.title}`, shown ? `with ${shown}` : '']
 }
@@ -145,7 +151,7 @@ export function render(view: View): Hud {
       const header = view.micOn
         ? `● REWIND ${Math.round(view.seconds)}s   ${view.meter.map(m => BARS[m]).join('')}`
         : '○ REWIND   mic off'
-      const meeting = meetingLines(view.meeting, view.google, view.now).map(l => fit(l, B))
+      const meeting = meetingLines(view.meeting, view.google, view.calendar, view.now).map(l => fit(l, B))
       while (meeting.length < 2) meeting.push('')
       return hud(
         header,
@@ -161,7 +167,8 @@ export function render(view: View): Hud {
           '',
           centre(`Rewinding last ${Math.max(1, Math.round(view.seconds))}s…`, B),
           '',
-          centre(`${(view.elapsedMs / 1000).toFixed(1)}s`, B),
+          // Whole seconds: every change is a Bluetooth write, and the card must not queue behind stale frames.
+          centre(`${Math.floor(view.elapsedMs / 1000)}s`, B),
         ],
         'only this clip was sent',
       )
@@ -177,33 +184,37 @@ export function render(view: View): Hud {
       const hint = view.listening
         ? 'Listening… release to apply'
         : (view.busy ?? view.note ?? `tap = ${onRun ? 'run' : 'toggle'} · hold = correct · 2x tap = dismiss`)
-      return hud(view.card.title, [...rows, '', run], hint)
+      // One more line under the rows: what the item under the cursor will really do (the recipient and
+      // opening of a draft, or a calendar conflict). On RUN it previews the most important one.
+      const included = items.filter(i => i.included)
+      const focus = onRun ? (included.find(i => i.warn) ?? included.find(i => i.kind === 'gmail') ?? included[0]) : items[view.cursor]
+      const detail = focus?.warn ?? focus?.detail
+      return hud(view.card.title, [...rows, ...(detail ? [row(NO_CURSOR, detail, B)] : []), '', run], hint)
     }
 
-    case 'queued':
+    case 'queued': {
+      // Shows what is about to be written: this is the moment the user decides whether to undo.
+      const rows = (view.card?.items ?? []).filter(i => i.included).slice(0, 3).map(i => row(`· ${KIND_TAG[i.kind]}  `, i.line, B))
+      const status = centre(view.busy ? 'Undoing…' : `Saving in ${view.secondsLeft}…`, B)
       return hud(
         view.title,
-        [
-          '',
-          centre(view.busy ? 'Undoing…' : `Committing in ${view.secondsLeft}…`, B),
-          '',
-          centre('Receipt sent to Telegram', B),
-        ],
-        view.busy ? '' : 'double-tap = undo',
+        rows.length ? [...rows, '', status] : ['', status, '', centre('Receipt sent to Telegram', B)],
+        view.busy ? '' : rows.length ? 'double-tap = undo · receipt in Telegram' : 'double-tap = undo',
       )
+    }
 
     case 'done': {
       const rows = view.rows
         .slice(0, 4)
         .map(r => row(`${r.ok ? '√' : '–'} ${KIND_TAG[r.kind]}  `, r.ok ? r.line : (r.note ?? 'failed'), B))
       return hud(
-        view.failed ? 'Not committed' : 'Done',
+        view.failed ? 'Nothing saved' : 'Done',
         rows.length ? rows : [centre('Nothing was created', B)],
         'tap = ok · double-tap = revert',
       )
     }
 
     case 'message':
-      return hud('REWIND', ['', centre(view.text, B), '', view.sub ? centre(view.sub, B) : ''], '')
+      return hud('REWIND', ['', centre(view.text, B), '', view.sub ? centre(view.sub, B) : ''], view.retry ? 'tap = retry' : 'tap = back')
   }
 }

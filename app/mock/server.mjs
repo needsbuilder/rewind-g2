@@ -1,10 +1,11 @@
 // Tiny mock of the Rewind server contract for developing the G2 app offline.
-//   node mock/server.mjs            (port 8787; MOCK_PAIRED=1 starts paired)
+//   node mock/server.mjs            (port 8787; MOCK_PAIRED=1 starts paired; MOCK_NOTION=0 leaves Notion unconnected)
 // Test hooks: GET /mock/pair, /mock/inbox, /mock/reset
 import { createServer } from 'node:http'
 
 const PORT = Number(process.env.PORT ?? 8787)
 const BOT = 'rewind_g2_bot'
+const NOTION = process.env.MOCK_NOTION !== '0'
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
@@ -47,9 +48,10 @@ function makeCard(source) {
         ]
       : [
           { id: `${id}-1`, kind: 'calendar', line: 'Thu 3:00 PM Pricing review w/ Mina', detail: 'Follow-up with Mina and Jun, 30 min', included: true,
+            ...(process.env.MOCK_CONFLICT === '1' ? { warn: 'Overlaps: Design sync' } : {}),
             payload: { title: 'Pricing review follow-up', start: hours(48), end: hours(48.5), attendees: ['mina@example.com', 'jun@example.com'] } },
-          { id: `${id}-2`, kind: 'gmail', line: 'Draft to Mina: revised pricing deck', detail: 'Draft only, never sent', included: true,
-            payload: { to: ['mina@example.com'], subject: 'Revised pricing deck', body: 'Hi Mina, attaching the revised deck.' } },
+          { id: `${id}-2`, kind: 'gmail', line: 'To Mina: revised deck by Wed', detail: '→ mina@example.com · Hi Mina, I will send you the revised pricing deck by Wednesday.', included: true,
+            payload: { to: ['mina@example.com'], subject: 'Revised pricing deck', body: 'Hi Mina,\nI will send you the revised pricing deck by Wednesday.' } },
           { id: `${id}-3`, kind: 'notion', line: 'Update tier table before Thursday', detail: 'Task in Rewind Tasks', included: true,
             payload: { title: 'Update tier table', due: hours(48).slice(0, 10) } },
         ],
@@ -64,7 +66,7 @@ function commit(card, exclude) {
     .filter(i => !exclude.includes(i.id))
     .map(i =>
       i.kind === 'notion'
-        ? { itemId: i.id, kind: i.kind, ok: false, skipped: 'Connect Notion' }
+        ? NOTION ? { itemId: i.id, kind: i.kind, ok: true, url: `https://example.com/notion/${i.id}` } : { itemId: i.id, kind: i.kind, ok: false, skipped: 'Connect Notion' }
         : { itemId: i.id, kind: i.kind, ok: true, url: `https://example.com/${i.kind}/${i.id}` },
     )
 }
@@ -86,8 +88,8 @@ const routes = {
     deepLink: `https://t.me/${BOT}?start=${db.pairCode}`,
     connectUrl: `http://localhost:${PORT}/connect?t=mock`,
     telegram: db.paired ? { name: 'Yong', username: 'yong' } : null,
-    google: db.paired ? { email: 'yong@example.com' } : null,
-    notion: null,
+    google: db.paired ? { email: 'yong@example.com', calendar: true, gmail: true } : null,
+    notion: db.paired && NOTION ? { workspace: 'Acme' } : null,
     meeting: db.paired ? meeting() : null,
     inbox: db.inbox,
     job: db.job,

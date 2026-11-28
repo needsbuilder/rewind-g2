@@ -5,15 +5,26 @@ import { BOXES, innerWidth, maxLines, render, type Hud, type View } from '../src
 
 const LONG = 'WWWW MMMM extraordinarily long text that could never fit on one line of the display '.repeat(3)
 
-const item = (id: string, kind: Item['kind'], line: string, included = true): Item => ({ id, kind, line, detail: '', included, payload: {} })
+const item = (id: string, kind: Item['kind'], line: string, included = true, detail = ''): Item => ({ id, kind, line, detail, included, payload: {} })
 
 const card = (title: string, lines: string[]): Card => ({
   id: 'c1',
   source: 'rewind',
   title,
   createdAt: 0,
-  items: lines.map((l, i) => item(`i${i}`, (['calendar', 'gmail', 'notion'] as const)[i % 3], l, i !== 1)),
+  items: lines.map((l, i) => item(`i${i}`, (['calendar', 'gmail', 'notion'] as const)[i % 3], l, i !== 1, title === LONG ? LONG : '')),
 })
+
+/** The card the server really returns: every item has a detail, the draft's is its recipient and opening. */
+const detailed: Card = {
+  ...card('Pricing review', []),
+  items: [
+    item('a', 'calendar', 'Thu 3:00 PM Pricing review w/ Mina', true, 'Pricing review with Mina, 30 minutes'),
+    item('b', 'gmail', 'To Mina: updated deck by Wed', true, '→ mina@acme.co · Hi Mina, I will send you the updated deck by Wednesday.'),
+    item('c', 'notion', 'Book the launch venue', true, 'Still needs to be booked'),
+  ],
+}
+const cardView = (c: Card, cursor: number): View => ({ kind: 'card', card: c, cursor, listening: false, busy: null, note: null })
 
 const meeting = (title: string, names: string[]): Meeting => ({
   title,
@@ -24,7 +35,7 @@ const meeting = (title: string, names: string[]): Meeting => ({
 
 const armed = (over: Partial<Extract<View, { kind: 'armed' }>> = {}): View => ({
   kind: 'armed', seconds: 30, micOn: true, meter: [0, 1, 2, 3, 5, 7], meeting: null,
-  telegram: true, google: true, notion: false, offline: false, now: 3000, ...over,
+  telegram: true, google: true, calendar: true, notion: false, offline: false, now: 3000, ...over,
 })
 
 const typical = card('Pricing review', ['Thu 3:00 PM Pricing review w/ Mina', 'Draft to Mina: revised pricing deck', 'Update tier table before Thursday'])
@@ -45,8 +56,11 @@ const views: Record<string, View> = {
   cardOnItem: { kind: 'card', card: typical, cursor: 0, listening: false, busy: null, note: null },
   cardListening: { kind: 'card', card: typical, cursor: 1, listening: true, busy: null, note: null },
   cardWorst: { kind: 'card', card: worst, cursor: 2, listening: false, busy: null, note: LONG },
-  queued: { kind: 'queued', title: LONG, secondsLeft: 9, busy: false },
-  undoing: { kind: 'queued', title: 'Pricing review', secondsLeft: 3, busy: true },
+  cardDetailed: cardView(detailed, 3),
+  queued: { kind: 'queued', title: LONG, card: null, secondsLeft: 9, busy: false },
+  queuedCard: { kind: 'queued', title: 'Pricing review', card: detailed, secondsLeft: 9, busy: false },
+  queuedWorst: { kind: 'queued', title: LONG, card: { ...worst, items: worst.items.map(i => ({ ...i, included: true })) }, secondsLeft: 9, busy: false },
+  undoing: { kind: 'queued', title: 'Pricing review', card: typical, secondsLeft: 3, busy: true },
   done: {
     kind: 'done', title: 'Pricing review', failed: false,
     rows: [
@@ -57,8 +71,8 @@ const views: Record<string, View> = {
   },
   doneWorst: { kind: 'done', title: LONG, failed: true, rows: Array(6).fill({ kind: 'notion', line: LONG, ok: false, note: `failed: ${LONG}` }) },
   doneEmpty: { kind: 'done', title: 'x', failed: false, rows: [] },
-  message: { kind: 'message', text: 'No action heard', sub: '' },
-  messageWorst: { kind: 'message', text: LONG, sub: LONG },
+  message: { kind: 'message', text: 'No action heard', sub: 'Heard: “…and lunch was good anyway”', retry: false },
+  messageWorst: { kind: 'message', text: LONG, sub: LONG, retry: true },
 }
 
 describe('render: every state fits the display', () => {
@@ -111,6 +125,13 @@ describe('render: content', () => {
     expect(render(views.armedMicOff).header).toContain('mic off')
   })
 
+  it('capitalises names that come from an email address and explains a missing Calendar permission', () => {
+    const m: Meeting = { ...meeting('Sync', []), attendees: [{ name: 'daniel.kim', email: 'daniel.kim@x.co' }, { name: '', email: 'mina@x.co' }] }
+    expect(render(armed({ meeting: m })).body).toContain('with Daniel, Mina')
+    expect(render(armed({ calendar: false })).body).toContain('Allow Calendar in Google')
+    expect(render(armed({ google: false })).body).toContain('Connect Google')
+  })
+
   it('labels the meeting by time', () => {
     const m = meeting('Sync', ['Mina'])
     expect(render(armed({ meeting: m, now: 500 })).body).toContain('Next: Sync')
@@ -143,15 +164,45 @@ describe('render: content', () => {
     }
   })
 
-  it('never shows more than three items', () => {
-    expect(render(views.cardWorst).body.split('\n')).toHaveLength(5)
+  it('never shows more than three items, and the detail line still fits', () => {
+    expect(render(views.cardWorst).body.split('\n')).toHaveLength(6)
   })
 
-  it('queued counts down and offers undo', () => {
-    const hud = render(views.queued)
-    expect(hud.body).toContain('Committing in 9…')
-    expect(hud.body).toContain('Receipt sent to Telegram')
-    expect(hud.footer).toBe('double-tap = undo')
+  it('on RUN the card previews the draft: who it goes to and how it starts', () => {
+    const lines = render(views.cardDetailed).body.split('\n')
+    expect(lines).toHaveLength(6)
+    expect(lines[1]).toContain('■ MAIL  To Mina: updated deck by Wed')
+    expect(lines[3]).toMatch(/^ {5}→ mina@acme\.co · Hi Mina, I will/)
+    expect(lines[5]).toBe('▶ RUN 3 actions')
+  })
+
+  it('the detail line follows the cursor, and a calendar conflict wins on RUN', () => {
+    expect(render(cardView(detailed, 2)).body.split('\n')[3].trim()).toBe('Still needs to be booked')
+    const clash: Card = { ...detailed, items: detailed.items.map(i => (i.kind === 'calendar' ? { ...i, warn: 'Overlaps: Design sync' } : i)) }
+    expect(render(cardView(clash, 3)).body.split('\n')[3].trim()).toBe('Overlaps: Design sync')
+    expect(render(cardView(clash, 0)).body.split('\n')[3].trim()).toBe('Overlaps: Design sync')
+    const skipped: Card = { ...clash, items: clash.items.map(i => (i.kind === 'calendar' ? { ...i, included: false } : i)) }
+    expect(render(cardView(skipped, 3)).body.split('\n')[3]).toContain('→ mina@acme.co')
+  })
+
+  it('queued lists what is about to be saved, counts down and offers undo', () => {
+    const hud = render(views.queuedCard)
+    const lines = hud.body.split('\n')
+    expect(lines[0]).toBe('· CAL  Thu 3:00 PM Pricing review w/ Mina')
+    expect(lines[2]).toBe('· TASK  Book the launch venue')
+    expect(lines[4]).toContain('Saving in 9…')
+    expect(hud.footer).toBe('double-tap = undo · receipt in Telegram')
+    const bare = render(views.queued) // a job picked up from a poll has no card
+    expect(bare.body).toContain('Saving in 9…')
+    expect(bare.body).toContain('Receipt sent to Telegram')
+    expect(bare.footer).toBe('double-tap = undo')
+    expect(render(views.undoing).body).toContain('Undoing…')
+  })
+
+  it('thinking counts whole seconds and a message says what a tap does', () => {
+    expect(render(views.thinking).body).toMatch(/\n +2s$/)
+    expect(render(views.message).footer).toBe('tap = back')
+    expect(render(views.messageWorst).footer).toBe('tap = retry')
   })
 
   it('done marks created and skipped items', () => {

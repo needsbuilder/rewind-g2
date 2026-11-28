@@ -6,7 +6,7 @@ export interface ConnectView {
   pairCode: string;
   deepLink: string;
   telegram: { name: string; username: string } | null;
-  google: { email: string } | null;
+  google: { email: string; calendar: boolean; gmail: boolean } | null;
   notion: { workspace: string } | null;
   googleAvailable: boolean;
   notionAvailable: boolean;
@@ -45,15 +45,20 @@ const button = (href: string, label: string, primary: boolean) =>
 
 export function connectPage(v: ConnectView): string {
   const t = encodeURIComponent(v.token);
-  const service = (path: string, name: string, connected: boolean, available: boolean) =>
-    available ? button(`/oauth/${path}/start?t=${t}`, connected ? 'Reconnect' : `Connect ${name}`, !connected) : '';
+  const service = (path: string, name: string, connected: boolean, available: boolean, complete = connected) =>
+    available ? button(`/oauth/${path}/start?t=${t}`, connected ? 'Reconnect' : `Connect ${name}`, !complete) : '';
+  const g = v.google;
+  const missing = g ? [!g.calendar && 'Calendar', !g.gmail && 'Gmail'].filter(Boolean).join(' and ') : '';
+  const googleValue = g && (missing ? `${g.email} · ${missing} not allowed. Reconnect and tick every box.` : g.email);
+  const ready = Boolean(v.telegram && g && !missing && v.notion);
   return shell(`
 <h1>Rewind</h1>
-<p>Accounts your glasses can write to.</p>
+<p>${ready ? 'All set. Put your glasses on and tap once to rewind.' : 'Accounts your glasses can write to.'}</p>
 ${v.error ? `<p class="error">${esc(v.error)}</p>` : ''}
 ${row('Telegram', v.telegram && (v.telegram.username ? `@${v.telegram.username}` : v.telegram.name), `Not paired. Code ${v.pairCode}`, v.telegram ? '' : button(esc(v.deepLink), 'Open bot', true))}
-${row('Google', v.google?.email ?? null, v.googleAvailable ? 'Not connected' : 'Not available on this server', service('google', 'Google', Boolean(v.google), v.googleAvailable))}
+${row('Google', googleValue, v.googleAvailable ? 'Not connected' : 'Not available on this server', service('google', 'Google', Boolean(g), v.googleAvailable, Boolean(g) && !missing))}
 ${row('Notion', v.notion?.workspace ?? null, v.notionAvailable ? 'Not connected' : 'Not available on this server', service('notion', 'Notion', Boolean(v.notion), v.notionAvailable))}
+<p class="note">On Google's screen, tick both Calendar and Gmail. Rewind reads your current meeting, creates events and saves drafts.</p>
 <p class="note">If sign-in is blocked in an in-app browser, open this page in Safari or Chrome.</p>
 <p class="note">Calendar events are created without sending invitations. Email is only ever saved as a draft. Every action can be undone from Telegram.</p>`);
 }

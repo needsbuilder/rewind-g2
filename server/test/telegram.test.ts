@@ -9,8 +9,8 @@ const card: Card = {
   createdAt: 0,
   items: [
     { id: 'a', kind: 'calendar', line: 'Thu 3:00 PM Pricing review w/ Mina', detail: '', included: true, payload: { title: 'Pricing review', start: '', end: '', attendees: [] } },
-    { id: 'b', kind: 'gmail', line: 'Email Mina: deck & notes', detail: '', included: true, payload: { to: [], subject: 'Deck', body: 'Hi' } },
-    { id: 'c', kind: 'notion', line: 'Task: Send deck by Wed', detail: '', included: true, payload: { title: 'Send deck' } },
+    { id: 'b', kind: 'gmail', line: 'To Mina: deck & notes', detail: '', included: true, payload: { to: ['mina@acme.co'], subject: 'Deck', body: 'Hi <Mina>' } },
+    { id: 'c', kind: 'notion', line: 'Send deck by Wed', detail: '', included: true, payload: { title: 'Send deck' } },
     { id: 'd', kind: 'notion', line: 'Excluded task', detail: '', included: false, payload: { title: 'Nope' } },
   ],
 };
@@ -20,7 +20,18 @@ describe('formatReceipt', () => {
   it('lists included items with an Undo button while queued', () => {
     const { text, markup } = formatReceipt('dev1', card, job({}));
     expect(text).toBe(
-      ['<b>Pricing &lt;sync&gt;</b>', '• Thu 3:00 PM Pricing review w/ Mina', '• Email Mina: deck &amp; notes', '• Task: Send deck by Wed', 'Writing in 10 seconds.'].join('\n'),
+      [
+        '<b>Pricing &lt;sync&gt;</b>',
+        'Rewind · last 30 seconds',
+        '• Calendar · Thu 3:00 PM Pricing review w/ Mina',
+        '• Gmail draft · To Mina: deck &amp; notes',
+        '<blockquote expandable>To: mina@acme.co',
+        'Deck',
+        '',
+        'Hi &lt;Mina&gt;</blockquote>',
+        '• Notion task · Send deck by Wed',
+        'Writing in 10 seconds. Tap Undo to cancel.',
+      ].join('\n'),
     );
     expect(markup.inline_keyboard).toEqual([[{ text: 'Undo', callback_data: 'undo:dev1:c1' }]]);
   });
@@ -34,25 +45,28 @@ describe('formatReceipt', () => {
       ],
     }));
     const lines = text.split('\n');
-    expect(lines[1]).toBe('✓ <a href="https://cal.example/e?a=1&amp;b=&quot;2&quot;">Thu 3:00 PM Pricing review w/ Mina</a>');
-    expect(lines[2]).toBe('✓ Email Mina: deck &amp; notes');
-    expect(lines[3]).toBe('– Task: Send deck by Wed (Connect Notion)');
-    expect(lines[4]).toBe('Done. Email is saved as a draft, not sent.');
+    expect(lines[2]).toBe('✓ <a href="https://cal.example/e?a=1&amp;b=&quot;2&quot;">Calendar · Thu 3:00 PM Pricing review w/ Mina</a>');
+    expect(lines[3]).toBe('✓ Gmail draft · To Mina: deck &amp; notes');
+    expect(lines[4]).toBe('<blockquote expandable>To: mina@acme.co');
+    expect(lines[8]).toBe('– Notion task · Send deck by Wed (Connect Notion)');
+    expect(lines[9]).toBe('Done. Email is saved as a draft, not sent.');
     expect(markup.inline_keyboard).toEqual([[{ text: 'Revert', callback_data: 'revert:dev1:c1' }]]);
   });
   it('offers no button when nothing was written', () => {
     const results = card.items.slice(0, 3).map((i) => ({ itemId: i.id, kind: i.kind, ok: false, skipped: 'Connect Google' }));
-    expect(formatReceipt('dev1', card, job({ status: 'committed', results })).markup.inline_keyboard).toEqual([]);
+    const skipped = formatReceipt('dev1', card, job({ status: 'committed', results }));
+    expect(skipped.markup.inline_keyboard).toEqual([]);
+    expect(skipped.text.endsWith('Nothing was written.')).toBe(true);
     const failed = formatReceipt('dev1', card, job({ status: 'failed', results: [{ itemId: 'a', kind: 'calendar', ok: false, error: 'Calendar 403' }] }));
-    expect(failed.text).toContain('✗ Thu 3:00 PM Pricing review w/ Mina (Calendar 403)');
+    expect(failed.text).toContain('✗ Calendar · Thu 3:00 PM Pricing review w/ Mina (Calendar 403)');
     expect(failed.markup.inline_keyboard).toEqual([]);
   });
   it('strikes items through when undone or reverted', () => {
     const undone = formatReceipt('dev1', card, job({ status: 'undone' }));
-    expect(undone.text).toContain('– <s>Task: Send deck by Wed</s>');
+    expect(undone.text).toContain('– <s>Notion task · Send deck by Wed</s>');
     expect(undone.text.endsWith('Undone. Nothing was written.')).toBe(true);
     const reverted = formatReceipt('dev1', card, job({ status: 'reverted', results: [{ itemId: 'a', kind: 'calendar', ok: true }] }));
-    expect(reverted.text).toContain('– <s>Thu 3:00 PM Pricing review w/ Mina</s>');
+    expect(reverted.text).toContain('– <s>Calendar · Thu 3:00 PM Pricing review w/ Mina</s>');
     expect(reverted.markup.inline_keyboard).toEqual([]);
   });
   it('keeps Revert available after a revert that failed half way', () => {
@@ -67,9 +81,12 @@ describe('formatReceipt', () => {
       refs: { b: 'draft1' },
     });
     const lines = text.split('\n');
-    expect(lines[1]).toBe('– <s>Thu 3:00 PM Pricing review w/ Mina</s>');
-    expect(lines[2]).toBe('✗ Email Mina: deck &amp; notes (Revert failed: Gmail 500)');
+    expect(lines[2]).toBe('– <s>Calendar · Thu 3:00 PM Pricing review w/ Mina</s>');
+    expect(lines[3]).toBe('✗ Gmail draft · To Mina: deck &amp; notes (Revert failed: Gmail 500)');
     expect(markup.inline_keyboard).toEqual([[{ text: 'Revert', callback_data: 'revert:dev1:c1' }]]);
+  });
+  it('labels a forwarded card as such', () => {
+    expect(formatReceipt('dev1', { ...card, source: 'telegram' }, job({})).text.split('\n')[1]).toBe('Forwarded message');
   });
   it('keeps callback data within the Telegram 64 byte limit', () => {
     const { markup } = formatReceipt('0123456789abcdef', { ...card, id: '0123456789' }, job({ status: 'committed', results: [{ itemId: 'a', kind: 'calendar', ok: true }] }));
