@@ -6,6 +6,8 @@ Tap your Even G2 once and the last 30 seconds of conversation become a Calendar 
 
 Built for Heads Up: Even Realities Hackathon. Track **04 AI Assistants & Work** (Claude, Google Calendar, Gmail, Notion), also entered for **Best Telegram integration**.
 
+**Demo video (2:55):** [rewind-demo.mp4](https://github.com/needsbuilder/rewind-g2/releases/download/v1.0.0/rewind-demo.mp4) · **Try it:** `evenhub-simulator https://rewind-g2-app.pages.dev` · **Bot:** [@RewindG2Bot](https://t.me/RewindG2Bot) · **Package:** [rewind.ehpk](https://github.com/needsbuilder/rewind-g2/releases/download/v1.0.0/rewind.ehpk)
+
 | Armed | Card | Voice correction |
 |---|---|---|
 | ![Armed](app/docs/screens/02-armed.png) | ![Card](app/docs/screens/04-card.png) | ![Edited card](app/docs/screens/07-card-edited.png) |
@@ -73,6 +75,7 @@ Telegram bot ([@RewindG2Bot](https://t.me/RewindG2Bot)) in detail:
 - **Account connection.** The bot replies with a `Connect Google & Notion` button that opens the connect page. Each successful connection is confirmed in the chat.
 - **Receipts.** Every run posts a receipt with the items, a quoted preview of the draft, and an Undo button. After the 10 seconds it becomes links to the created objects and a Revert button.
 - **Forwarded messages.** Forward or type any message and it becomes a card on the glasses. The same card has `Run now` and `Dismiss` buttons in the chat.
+- **One card, two places.** Run or dismiss a card in the chat and the glasses follow it to the countdown or back to the armed screen. Run it on the glasses and the chat buttons are removed, so nothing goes stale.
 - **Commands.** `/status` (connections), `/undo` (undo or revert the last run), `/help`.
 
 ## Privacy and safety
@@ -118,9 +121,16 @@ Measured in the simulator against the hosted server:
 
 ## Run it
 
-### Quickest: simulator against the hosted server
+### Quickest: hosted app in the simulator
 
-Needs Node.js and a microphone.
+No build needed. Needs Node.js and a microphone.
+
+```bash
+npm i -g @evenrealities/evenhub-simulator
+evenhub-simulator https://rewind-g2-app.pages.dev
+```
+
+### From source, against the hosted server
 
 ```bash
 npm i -g @evenrealities/evenhub-simulator

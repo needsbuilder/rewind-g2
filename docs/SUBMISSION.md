@@ -51,28 +51,31 @@ All code was written during the hackathon. It was developed and tested in the Ev
 4. **Even Hub SDK: native confirm toast with countdown and haptic.** A system "Saving in 10 s, double-tap to undo" overlay and a short haptic or tone on success. Today the countdown is redrawn over Bluetooth every second and there is no non-visual confirmation.
 5. **Gmail API: a drafts-only scope.** `gmail.compose` is the narrowest scope that can create a draft and it also allows sending. A `gmail.drafts` scope would let the consent screen match what the app does.
 
-## Demo video shot list (3:00)
+## Links
 
-Organizer checklist covered: one real moment start to finish (shots 4 to 8), live with real data (4 to 10), account connection step by step (2 and 3), the Even AI sentence (1 and 11).
+- Repository: https://github.com/needsbuilder/rewind-g2
+- Demo video (2:55): https://github.com/needsbuilder/rewind-g2/releases/download/v1.0.0/rewind-demo.mp4
+- Hosted app for the Even Hub simulator: `evenhub-simulator https://rewind-g2-app.pages.dev`
+- Packaged app: https://github.com/needsbuilder/rewind-g2/releases/download/v1.0.0/rewind.ehpk
+- Telegram bot: https://t.me/RewindG2Bot
+- Server: https://rewind-g2.gyb07190.workers.dev (Cloudflare Worker)
 
-| # | Time | On screen | Voiceover |
-|---|---|---|---|
-| 1 | 0:00 - 0:12 | Title card, then the simulator on the armed screen | "Even AI only listens after you wake it up. Rewind captures the 30 seconds that already happened and turns them into verified Calendar events, Gmail drafts, Notion tasks and Telegram receipts in one tap." |
-| 2 | 0:12 - 0:30 | Fresh install: pairing screen with the 6-digit code. Telegram: send the code to @RewindG2Bot, bot replies "Rewind is paired with your glasses" | "Setup is three steps. Send the code on the glasses to the Telegram bot." |
-| 3 | 0:30 - 0:55 | Tap `Connect Google & Notion`. Connect page, Google consent with Calendar and Gmail ticked, Notion page picker. Bot confirms "Google connected ... Calendar, Gmail" and "Notion connected". Glasses: three filled dots | "Connect Google and Notion from the bot's link. Each connection is confirmed in the chat." |
-| 4 | 0:55 - 1:05 | Google Calendar with the real "Q1 Launch Sync" event, then the armed screen: "Now: Q1 Launch Sync, with Daniel, Mina", buffer counter running | "I'm in a real meeting. Rewind already knows who is in it. The last 30 seconds stay in memory on the phone, nothing is uploaded." |
-| 5 | 1:05 - 1:25 | Conversation audio plays: "Let's do the pricing review Thursday at three." "I'll send Mina the updated deck by Wednesday." "We still need to book the launch venue." | No voiceover, let the conversation be heard |
-| 6 | 1:25 - 1:38 | One tap. "Rewinding last 30s", then the card: CAL, MAIL, TASK and the detail line with Mina's real address and the opening of the draft | "One tap. About four seconds later: an event, a draft to Mina's real address, and a task." |
-| 7 | 1:38 - 1:52 | Hold, say "make it Friday at four", release. "Heard: Make it Friday at four." Only the CAL line changes | "Hold to correct by voice. Only the event changes." |
-| 8 | 1:52 - 2:10 | Tap RUN. "Saving in 9...". Telegram receipt arrives with the Undo button. Done screen with three ticks | "Second tap runs it. For ten seconds nothing is written and a double-tap cancels." |
-| 9 | 2:10 - 2:28 | Open the links from the receipt: the Calendar event on Friday, the Gmail draft to Mina, the Notion task | "These are the real objects. The email is a draft, it is never sent, and no invitation went out." |
-| 10 | 2:28 - 2:40 | Press Revert on the receipt. Receipt lines are struck through. Calendar and Gmail refresh: both gone | "Revert from Telegram deletes all of it." |
-| 11 | 2:40 - 2:55 | Forward a message ("Can we meet Tuesday 2pm to go over the contract?") to the bot. A card opens on the glasses. One tap | "Forward any Telegram message and it becomes a card on the glasses." |
-| 12 | 2:55 - 3:00 | End card: Rewind, track 04 AI Assistants & Work, repo URL | "Rewind. One tap for the last 30 seconds." |
+## Demo video chapters
 
-Before recording:
+Recorded live in the Even Hub simulator against the hosted server, with real Google Calendar, Gmail, Notion and Telegram accounts. The three-person conversation is synthetic speech played into the simulator's microphone. Every object created in the video was reverted afterwards.
 
-- Create the calendar event so it is in progress during the take, with Daniel and Mina as attendees.
-- Check once that the reverted event, draft and Notion page are really gone in each service.
-- Do one dry run of the Telegram `Run now` button and `/undo` on the paired account.
-- Keep the simulator's HUD and the Telegram chat both visible in shots 6 to 8.
+| Time | What happens |
+|---|---|
+| 0:00 | The one sentence: what Rewind does that Even AI alone cannot |
+| 0:13 | Pair the glasses: the 6-digit code goes to @RewindG2Bot |
+| 0:24 | Connect Google (Calendar events and Gmail drafts only) and Notion from the bot's link |
+| 0:56 | Each connection is confirmed in Telegram, the glasses show three accounts |
+| 1:02 | A real meeting from Google Calendar, with attendees |
+| 1:12 | The conversation happens, nothing is uploaded |
+| 1:32 | One tap: a card with an event, a Gmail draft to Mina's real address and a task |
+| 1:39 | Hold to correct by voice: "make it Friday at four" |
+| 1:50 | Second tap: 10-second undo window, receipt with Undo in Telegram, then Done |
+| 2:08 | The real Calendar event, Gmail draft and Notion task |
+| 2:17 | Revert from Telegram deletes all of it |
+| 2:23 | A Telegram message becomes a card on the glasses and runs with one tap |
+| 2:45 | Privacy and safety summary |
