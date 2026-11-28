@@ -209,7 +209,7 @@ export async function handleUpdate(env: Env, base: string, update: TgUpdate): Pr
     await send(
       env,
       chatId,
-      `<b>Rewind is paired with your glasses.</b>\nReceipts with an Undo button will arrive here, and anything you forward to me becomes a card on your glasses.\n\nIf Google sign-in is blocked inside Telegram, open this link in Safari or Chrome:\n${esc(url)}`,
+      `<b>Rewind is paired with your glasses.</b>\nReceipts with an Undo button will arrive here, and anything you forward to me becomes a card on your glasses.\n\nNext: connect Google and Notion with the button below.`,
       connectMarkup(url),
     );
     return;

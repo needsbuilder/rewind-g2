@@ -44,6 +44,12 @@ const store: Store = {
   },
 }
 
+// Dev only: http://localhost:5173/?fresh=1 forgets the device so pairing can be shown again.
+if (import.meta.env.DEV && new URLSearchParams(location.search).has('fresh')) {
+  await store.set('rewind.deviceToken', '')
+  history.replaceState(null, '', location.pathname)
+}
+
 const ring = new Ring()
 const machine = new Machine({
   api: new Api(SERVER_URL, store),
